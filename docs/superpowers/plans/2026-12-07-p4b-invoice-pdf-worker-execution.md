@@ -70,11 +70,22 @@
   | `pdf_busy` (render queue full) | `store_unavailable` | transient, bounded 30/120 s retry |
   | store PUT/HEAD/DELETE unreachable or 5xx | `store_unavailable` | transient |
   | database error | `db_unavailable` | transient |
-  | lease lost or expired | `lease_expired` | transient |
+  | lease lost, or an abort caused by the lease or deadline | `lease_expired` | transient |
   | invalid model or render validation refusal | `invalid_model` | terminal |
   | rendered output above 5 MiB | `size_limit` | terminal |
-  | abort or cancellation | `cancelled` | terminal, distinct |
-  | anything unmapped | `store_unavailable` | bounded to three attempts by `pdfFailureOutcome` |
+  | an explicit cancellation | `cancelled` | terminal, distinct |
+
+  Two constraints the mapping must respect, because no migration may widen `error_code`:
+
+  - An abort is **not** automatically a cancellation. An abort raised by the lease or the deadline maps
+    to `lease_expired`; only an explicit cancellation maps to `cancelled`. Getting this wrong turns a
+    transient condition into a terminal one and loses the job.
+  - A permanent store failure (4xx other than 404/409/412, or a `ConfigurationError`) has **no terminal
+    code available**. It maps to `store_unavailable`, burns the three attempts and then fails. The
+    adapter must therefore log the real cause with a stable code (`pdf_store_rejected`,
+    `pdf_store_misconfigured`) so a misconfiguration is visible instead of looking like flakiness.
+  - An unmapped error maps to `store_unavailable` **and** logs `pdf_failure_unmapped` with the original
+    error, so a defect in the adapter cannot hide behind three retries.
 
   `pdfArtifactByteLength` records the **plaintext** length (`SealedFile.plainLength`), not `storedLength`: `invoice_pdf_artifacts.byte_length` is checked against 1..5 242 880, which mirrors the renderer's 5 MiB output cap, and sealed ciphertext is always larger.
 - [ ] **Step 4: Re-run and commit.** `test(pdf): define artifact storage and publication rules`.
@@ -96,7 +107,11 @@
 
   - allocation succeeds for a live lease and stores `state='allocated'` with the deterministic key;
   - allocation is refused for a stale `attempt`, a stale `fence`, an expired `lease_until` and a job that is not `running`;
-  - `markUploaded` moves `allocated → uploaded`; from `unknown` or `uploaded` it refuses;
+  - a second allocation for the same attempt returns the existing `allocated` row and writes nothing new;
+  - an allocation whose window closed between the read and the insert (the guard raises `pdf_upload_fence`)
+    answers a miss and leaves no row;
+  - `markUploaded` moves `allocated → uploaded`; a repeat call for an already `uploaded` row with the same
+    `attempt`/`fence` answers `own_success` and writes nothing; from `unknown` it answers `lost_lease`;
   - a stale fence answers `lost_lease` and changes nothing;
   - a cross-clinic call sees nothing and writes nothing.
 - [ ] **Step 2: Run and confirm the missing implementation.** `pnpm --filter @eyadex/worker test:db -- src/invoice-pdfs/__tests__/pdf-job-upload.db.spec.ts`.
@@ -117,7 +132,25 @@
   RETURNING id
   ```
 
-  `markUploaded` and `markUnknown` are conditional updates on `(clinic_id,id,job_id,attempt,fence,state)` with `RETURNING`; zero rows throws a private `PdfUploadMiss` that rolls the transaction back, and a fresh tenant transaction rereads to answer `own_success` only when the persisted state matches this call exactly, otherwise `lost_lease`. Driver values are converted explicitly (`Number`, `BigInt`, `new Date`).
+  `markUploaded` and `markUnknown` are conditional updates on `(clinic_id,id,job_id,attempt,fence,state)`
+  with `RETURNING`; zero rows throws a private `PdfUploadMiss` that rolls the transaction back, and a
+  fresh tenant transaction rereads to answer `own_success` only when the persisted state matches this
+  call exactly, otherwise `lost_lease`. Driver values are converted explicitly (`Number`, `BigInt`,
+  `new Date`).
+
+  **A miss is not only a zero-row result.** `invoice_pdf_upload_guard` raises `pdf_upload_fence` when the
+  window closed between the statement's `clock_timestamp()` and the trigger's own read, and the unique
+  `(clinic_id, job_id, attempt)` raises `23505` when a row already exists for the attempt. The adapter
+  treats both as a miss: roll back, reread in a new tenant transaction, then answer `own_success` (the
+  row exists in `allocated` for this attempt and fence) or `lost_lease`.
+
+  **Allocation is re-entrant, and an attempt cannot be re-armed.** `eyadex_app` may update only
+  `(state, writer_stopped_at, cleanup_due_at, deleted_at, terminal_at, updated_at)` on
+  `invoice_pdf_upload_attempts`, so `upload_deadline_at` can never be refreshed. Allocation therefore
+  first reads the row for `(clinic_id, job_id, attempt)`: when it exists in `allocated` with a deadline
+  still in the future the same key and deadline are reused; when it is `unknown`, or its deadline has
+  passed, the caller must record a failure and wait for a new attempt. P4b-1 never resurrects an
+  attempt.
 - [ ] **Step 4: Re-run and commit.** `feat(worker): allocate and advance PDF upload attempts`.
 
 ### Task 4: Publication
@@ -128,10 +161,16 @@
 
   - a live job with an `uploaded` attempt publishes: one `ready` artifact row, the upload becomes `published`, the job becomes `ready` with `ready_until = artifact.expires_at`, and `clinic_slot`, `lease_token`, `lease_until`, `deadline_at`, `next_attempt_at` and `error_code` are all NULL;
   - `cipher_key_version` equals `cipher.writeVersion` and `byte_length` equals the plaintext length;
-  - a second publication for the same job is refused;
+  - a second publication for the same job is refused, and a repeat call after a lost connection answers
+    `own_success` without writing a second artifact;
+  - publication from an upload whose `attempt` or `fence` differs from the job's is refused;
   - publication after the lease expired is refused and changes nothing;
-  - a cross-clinic publication is refused;
-  - a lost lease answers `lost_lease` after the reread.
+  - a cross-clinic publication is refused, and the published artifact row is invisible to the other
+    clinic (zero rows) — the RLS negative for the table this slice starts writing;
+  - a lost lease answers `lost_lease` after the reread;
+  - a published job holds no global capacity: fill the admission cap, publish one job, then admit one
+    more. `eyadex_app` cannot read `invoice_pdf_capacity`, so the proof is indirect or uses the owner
+    role for inspection only.
 - [ ] **Step 2: Run and confirm the missing implementation.**
 - [ ] **Step 3: Implement** as one transaction, in this order:
 
@@ -142,6 +181,15 @@
   5. `UPDATE invoice_pdf_jobs SET status='ready', ready_until=$expiresAt, clinic_slot=NULL, lease_token=NULL, lease_until=NULL, deadline_at=NULL, next_attempt_at=NULL, error_code=NULL, cleanup_due_at=NULL WHERE … AND status='running' AND attempt=$a AND fence=$f RETURNING id`.
 
   The job CHECKs force steps 3–5 to move together: `ready` requires `ready_until`, and a non-live status requires `clinic_slot` and the lease trio to be NULL. Any zero-row step throws a private `PdfPublishMiss`, rolls the whole transaction back, and rereads in a new tenant transaction.
+
+  Publication needs no capacity bookkeeping: `invoice_pdf_capacity_change` is a constraint trigger that
+  decrements `admitted` when a row leaves `queued|running|retry_wait`, and clearing `clinic_slot` frees
+  the per-clinic slot. It fires at the end of the statement and takes the singleton row lock, so
+  publications serialize globally — the ledger already documents that cost.
+
+  The artifact triggers fire in name order — `invoice_pdf_artifact_clock`, then
+  `invoice_pdf_artifact_lifecycle`, then `invoice_pdf_artifact_upload_guard` — and the last one stamps
+  `published_at` and `expires_at` itself, so the values supplied in step 3 only satisfy `NOT NULL`.
 - [ ] **Step 4: Re-run and commit.** `feat(worker): publish a ready PDF artifact`.
 
 ### Task 5: Documentation and full verification
@@ -158,9 +206,30 @@
 2. **Retention function.** `purge_invoice_pdf_evidence()` takes no clinic argument while all three tables are `FORCE ROW LEVEL SECURITY` with a clinic-scoped policy, and the dispatcher never sets `app.clinic_id`. Verify it can actually delete before any slice relies on it; if it cannot, that is a separate decision (a per-clinic caller or a SQL change).
 3. **`byte_length` semantics.** P5 must not use it as a content length for streaming; it records plaintext bytes. The object store reports the stored length.
 4. **Render-time gates.** The worker image needs the core-dump policy launcher (`assertPdfDumpPolicy` fails closed) — P4b-2.
+5. **Expiry has no owner — assign it before P4b-3 is called complete.** Nothing anywhere transitions a
+   published job `ready → expired` or an artifact `ready → expired`. The consequences are not cosmetic:
+   `ready` rows accumulate forever, `invoice_pdf_current_generation` (whose partial index includes
+   `ready`) permanently blocks a new generation for that invoice version and render revision, and
+   `purge_invoice_pdf_evidence()` only deletes artifacts in `deleted` and jobs in terminal states, so a
+   `ready` artifact is never purged. The transitions are allowed by the guards — `ready → expired`
+   requires `ready_until` to be cleared in the same write, and an artifact `ready → expired` passes the
+   lifecycle guard — so this is missing work, not a schema limit. It belongs to the P4b-3 sweeper.
 
 ## Review verdicts
 
-| # | Finding | Sev | Verdict | Reason |
-| --- | --- | --- | --- | --- |
-| | _(filled by the plan critique before implementation)_ | | | |
+An independent read-only critique of this plan was started before implementation. Its stream ended
+mid-report; the findings it had already reached were recovered from the run log and applied below.
+Every finding was re-checked against `0077`/`0078` and the existing P4a code before being accepted.
+
+| #   | Finding                                                                                                     | Sev | Verdict | Reason                                                                                                                                                     |
+| --- | ----------------------------------------------------------------------------------------------------------- | --- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | The upload guard can raise `pdf_upload_fence` after the statement's own clock check, and `(clinic_id, job_id, attempt)` raises `23505` on a repeat | P1  | accept  | A miss is not only a zero-row result; both now roll back and reread.                                                                                        |
+| 2   | `upload_deadline_at` is not in `eyadex_app`'s UPDATE grant, so an attempt can never be re-armed            | P1  | accept  | Allocation is now re-entrant within a live window, and an expired or `unknown` attempt must go through a new attempt.                                        |
+| 3   | `markUploaded` "refuses from `uploaded`" contradicts answering `own_success` for the same state            | P1  | accept  | The idempotent repeat now answers `own_success`; only `unknown` or a stale fence answers `lost_lease`.                                                      |
+| 4   | An abort is not automatically a cancellation; a lease abort must stay transient                            | P1  | accept  | Lease/deadline abort maps to `lease_expired`; only an explicit cancellation maps to `cancelled`.                                                            |
+| 5   | A permanent store failure has no terminal code without a migration                                          | P2  | accept  | Stated in Task 1 with the required log codes, so a misconfiguration is visible instead of looking like flakiness.                                            |
+| 6   | An unmapped error hides a defect behind three retries                                                      | P2  | accept  | `pdf_failure_unmapped` is logged with the original error.                                                                                                   |
+| 7   | Publication needs no capacity bookkeeping, and the trigger serializes publications globally                 | P2  | accept  | Documented in Task 4; the ledger already accepts that cost.                                                                                                 |
+| 8   | Nothing owns `ready → expired` for the job or the artifact                                                 | P1  | accept  | Added as open item 5 and assigned to the P4b-3 sweeper.                                                                                                     |
+| 9   | Test gaps: artifact cross-clinic read, attempt mismatch, capacity leak, repeat publication                 | P1  | accept  | All four are now required in Tasks 3 and 4.                                                                                                                 |
+| 10  | The five-step publication order and the artifact trigger order are safe as written                          | —   | confirmed | Traced against every guard, CHECK and trigger in `0077`/`0078`; no change needed.                                                                          |
