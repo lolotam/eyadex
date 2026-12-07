@@ -13,6 +13,10 @@
 
 # AGENTS.md — entry point for Codex, Lovable and every other agent
 
+## Owner-approved operating reference
+
+Apply PP-138, recorded once in `docs/owner-decisions.ar.md` section 74 in the PosPay manager checkout `C:/Users/waleed_Mohamed/.t3/worktrees/main/feat-p1-058-2a-rate-limiter`. Read that canonical record for the full owner approval; it is local, not claimed merged. See [the Eyadex adoption record](docs/pp138-operating-reference.md) for scope, resource scheduling and evaluation. Existing explicit dependency restrictions, review, HOLD, migration, deployment and cleanup gates remain. Do not request repeated approval for already authorized steps or duplicate unchanged status reports.
+
 Read these files fully, in this order, before any task or any review:
 
 1. [`CLAUDE.md`](./CLAUDE.md) — day-to-day rules (workflow, delivery loop, DB, API, security, testing)
