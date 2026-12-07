@@ -108,6 +108,9 @@
   - allocation succeeds for a live lease and stores `state='allocated'` with the deterministic key;
   - allocation is refused for a stale `attempt`, a stale `fence`, an expired `lease_until` and a job that is not `running`;
   - a second allocation for the same attempt returns the existing `allocated` row and writes nothing new;
+  - a repeat allocation after `markUploaded` answers `own_success` and writes nothing;
+  - a repeat allocation for an `unknown` row, or for an `allocated` row whose deadline has passed,
+    answers `lost_lease`;
   - an allocation whose window closed between the read and the insert (the guard raises `pdf_upload_fence`)
     answers a miss and leaves no row;
   - `markUploaded` moves `allocated → uploaded`; a repeat call for an already `uploaded` row with the same
@@ -139,18 +142,24 @@
   `new Date`).
 
   **A miss is not only a zero-row result.** `invoice_pdf_upload_guard` raises `pdf_upload_fence` when the
-  window closed between the statement's `clock_timestamp()` and the trigger's own read, and the unique
-  `(clinic_id, job_id, attempt)` raises `23505` when a row already exists for the attempt. The adapter
-  treats both as a miss: roll back, reread in a new tenant transaction, then answer `own_success` (the
-  row exists in `allocated` for this attempt and fence) or `lost_lease`.
+  window closed between the statement's `clock_timestamp()` and the trigger's own read, and a unique
+  violation (`23505`) can come from `(clinic_id, job_id, attempt)`, `(clinic_id, job_id, id)` **or**
+  `(clinic_id, storage_key)`. The adapter treats the raised guard and any `23505` as a miss: roll back,
+  reread in a new tenant transaction, then answer from the row that exists for this attempt and fence.
 
   **Allocation is re-entrant, and an attempt cannot be re-armed.** `eyadex_app` may update only
   `(state, writer_stopped_at, cleanup_due_at, deleted_at, terminal_at, updated_at)` on
   `invoice_pdf_upload_attempts`, so `upload_deadline_at` can never be refreshed. Allocation therefore
-  first reads the row for `(clinic_id, job_id, attempt)`: when it exists in `allocated` with a deadline
-  still in the future the same key and deadline are reused; when it is `unknown`, or its deadline has
-  passed, the caller must record a failure and wait for a new attempt. P4b-1 never resurrects an
-  attempt.
+  first reads the row for `(clinic_id, job_id, attempt)` and answers from its state, with no insert:
+
+  | Existing row for this attempt | Answer | Caller behaviour |
+  | --- | --- | --- |
+  | none | insert, then `applied` | upload |
+  | `allocated`, deadline in the future | `own_success` | reuse the same key and deadline |
+  | `uploaded` or `published` | `own_success` | the attempt already progressed — never upload again |
+  | `allocated` with a passed deadline, `unknown`, `deleting`, `deleted` | `lost_lease` | record a failure and wait for a new attempt |
+
+  P4b-1 never resurrects an attempt and never re-arms a deadline.
 - [ ] **Step 4: Re-run and commit.** `feat(worker): allocate and advance PDF upload attempts`.
 
 ### Task 4: Publication
@@ -233,3 +242,9 @@ Every finding was re-checked against `0077`/`0078` and the existing P4a code bef
 | 8   | Nothing owns `ready → expired` for the job or the artifact                                                 | P1  | accept  | Added as open item 5 and assigned to the P4b-3 sweeper.                                                                                                     |
 | 9   | Test gaps: artifact cross-clinic read, attempt mismatch, capacity leak, repeat publication                 | P1  | accept  | All four are now required in Tasks 3 and 4.                                                                                                                 |
 | 10  | The five-step publication order and the artifact trigger order are safe as written                          | —   | confirmed | Traced against every guard, CHECK and trigger in `0077`/`0078`; no change needed.                                                                          |
+| 11  | The re-entrancy rule is silent about `uploaded` and `published`, so a repeat allocation would answer `lost_lease` for our own success | P1  | accept  | Task 3 now answers from a state table covering every upload state.                                                                                    |
+| 12  | `23505` can come from `(clinic_id, job_id, id)` or `(clinic_id, storage_key)`, not only `(clinic_id, job_id, attempt)` | P2  | accept  | Any unique violation on the table is treated as a miss and decided by the reread.                                                                    |
+
+A second, focused critique of the amendments was also started. Its stream ended the same way, with no
+`result.json`; the two findings it had reached before that point are rows 11 and 12. Both critique
+runs were recovered from their event logs rather than from a report.
