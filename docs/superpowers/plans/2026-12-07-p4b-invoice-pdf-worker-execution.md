@@ -1,0 +1,166 @@
+# Invoice PDF worker execution (P4b) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Let a claimed PDF job store a private artifact and become `ready`, in three bounded slices, still unregistered and still under HOLD.
+
+**Architecture:** Pure domain rules decide the storage key, the byte bounds and the render-error → failure-code mapping. PostgreSQL adapters execute short `withTenant` transactions with conditional writes and rollback-on-miss, taking every deadline from the database clock. A worker S3 adapter enforces the `invoice-pdfs` key policy on a never-versioned bucket. No production composition imports any of it.
+
+**Tech Stack:** TypeScript, Vitest, PostgreSQL 18, `@eyadex/db`, `@eyadex/secrets` (`SealedFile`, `FieldCipher`), `@aws-sdk/client-s3`, existing UUID `IdGenerator`.
+
+---
+
+## Owner decisions applied
+
+| Decision | Choice |
+| --- | --- |
+| Where rendering runs | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (slice P4b-3) |
+| Slice size | Three slices: P4b-1 storage + publication, P4b-2 renderer + worker image, P4b-3 poller + sweeper + wiring |
+| `pdf_busy` persistence | Mapped to `store_unavailable`; **no new migration** |
+| Download behaviour | Asynchronous with a new `pdf_pending` contract code (slice P5, not in this plan) |
+| Release | HOLD stays; no staging migration without an owner-approved staging plan (ADR-0021) |
+
+## Global constraints
+
+- Base: `832c3efe`; keep PR177/178/187 and every HOLD unchanged.
+- No SQL, migrations, API imports, renderer, poller, `main.ts`, module registration, HTTP, UI, workflow or Dockerfile changes in P4b-1. No new dependency: the worker already has `@aws-sdk/client-s3` and `@eyadex/secrets`.
+- New code stays under `apps/worker/src/invoice-pdfs/` plus `apps/worker/src/shared/blob/s3-pdf-blobs.ts` and this plan.
+- Every production operation runs as `eyadex_app` through `withTenant`; the owner role only seeds and inspects tests.
+- Each file stays below 300 lines. Exported `domain/**` and `ports/**` declarations carry Arabic JSDoc with `@param`/`@returns`.
+- Everything stays unregistered. No deployment, activation, shared migration or merge.
+
+## Slice map
+
+| Slice | Scope | Status |
+| --- | --- | --- |
+| **P4b-1** | Upload allocation, sealed PUT to a private PDF bucket, publication to `ready`, failure-code mapping | This plan, detailed below |
+| P4b-2 | Worker-side renderer over `@eyadex/invoice-pdf/runtime`, worker image toolchain, fonts, assets, `pdf-limit-launcher` entrypoint, RLS render-input readers | Outlined only |
+| P4b-3 | Per-clinic poller (claim → render → store → publish → heartbeat), platform-pool clinic sweeper, `INVOICE_PDFS_ENABLED` config, `main.ts` wiring, `cleanup_due_at` and orphan-upload sweep | Outlined only |
+| P5 | Artifact read + currentness re-check, permissioned download, `pdf_pending`, web states | Separate plan |
+
+---
+
+# Slice P4b-1 — storage and publication
+
+## File map
+
+- `domain/pdf-artifact.ts`: storage key shape, plaintext byte bounds, render/store error → `PdfFailureCode`.
+- `domain/pdf-publication.ts`: the allowed upload/artifact transitions and the `ready_until` mirror rule.
+- `ports/pdf-blob-store.ts`: `put`/`delete`/`exists` for the `invoice-pdfs` prefix.
+- `ports/pdf-artifact-ledger.ts`: `allocateUpload`, `markUploaded`, `markUnknown`, `publish`, each answering `applied | own_success | lost_lease`.
+- `persistence/pg-pdf-upload.ts`: allocation and upload state writes.
+- `persistence/pg-pdf-publish.ts`: artifact insert plus the fenced `running → ready` flip.
+- `persistence/pg-pdf-artifact-ledger.ts`: dependency-injected facade only.
+- `shared/blob/s3-pdf-blobs.ts`: S3 client with the key policy and the never-versioned bucket check.
+- `__tests__/pdf-job-fixtures.ts` *(modified)*: seed upload/artifact rows and **release the global admission capacity**.
+- `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`.
+
+### Task 1: Pure rules
+
+**Files:** create both domain files and their specs.
+
+- [ ] **Step 1: Write failing specs.** Cover: `pdfStorageKey` produces exactly `clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>`; the key regex rejects a foreign prefix, a non-UUID segment and a path traversal; `pdfArtifactByteLength` refuses 0 and 5 242 881 and accepts 1 and 5 242 880; the failure mapping table below; `pdfReadyUntil` returns the artifact `expires_at` unchanged and refuses `null`.
+- [ ] **Step 2: Run the specs and confirm the missing module failure.** `pnpm --filter @eyadex/worker test -- src/invoice-pdfs/domain`.
+- [ ] **Step 3: Implement.**
+
+  Failure mapping (no new code, no migration):
+
+  | Cause | `PdfFailureCode` | Why |
+  | --- | --- | --- |
+  | `pdf_busy` (render queue full) | `store_unavailable` | transient, bounded 30/120 s retry |
+  | store PUT/HEAD/DELETE unreachable or 5xx | `store_unavailable` | transient |
+  | database error | `db_unavailable` | transient |
+  | lease lost or expired | `lease_expired` | transient |
+  | invalid model or render validation refusal | `invalid_model` | terminal |
+  | rendered output above 5 MiB | `size_limit` | terminal |
+  | abort or cancellation | `cancelled` | terminal, distinct |
+  | anything unmapped | `store_unavailable` | bounded to three attempts by `pdfFailureOutcome` |
+
+  `pdfArtifactByteLength` records the **plaintext** length (`SealedFile.plainLength`), not `storedLength`: `invoice_pdf_artifacts.byte_length` is checked against 1..5 242 880, which mirrors the renderer's 5 MiB output cap, and sealed ciphertext is always larger.
+- [ ] **Step 4: Re-run and commit.** `test(pdf): define artifact storage and publication rules`.
+
+### Task 2: Private PDF object store
+
+**Files:** create the port, `s3-pdf-blobs.ts` and its spec.
+
+- [ ] **Step 1: Write the failing spec.** Key policy accepts only `^clinic/[0-9a-f-]{36}/invoice-pdfs/[0-9a-f-]{36}/[0-9a-f-]{36}$`; a 404 on `delete` is success; an unreachable store raises `pdf_store_unavailable`; `verifyBucket` on a versioned bucket raises `ConfigurationError` naming `INVOICE_PDF_BLOB_S3_BUCKET`; `put` sends `ContentLength = file.storedLength`, `ContentType = application/octet-stream` and `Tagging = eyadex-kind=invoice-pdf`.
+- [ ] **Step 2: Run and confirm the missing module failure.**
+- [ ] **Step 3: Implement** by mirroring `shared/blob/s3-export-blobs.ts` (path-style, explicit credentials, `requestChecksumCalculation: "WHEN_REQUIRED"`, 30 s control calls, 300 s PUT) with the `invoice-pdfs` policy. The adapter takes its options as constructor arguments and reads no environment variable; the env gate belongs to P4b-3.
+- [ ] **Step 4: Re-run and commit.** `feat(worker): add the private PDF object store`.
+
+### Task 3: Upload allocation and state writes
+
+**Files:** create the port, `pg-pdf-upload.ts`, the facade and `pdf-job-upload.db.spec.ts`; modify the fixtures.
+
+- [ ] **Step 1: Seed and write failing DB tests** as `eyadex_app`:
+
+  - allocation succeeds for a live lease and stores `state='allocated'` with the deterministic key;
+  - allocation is refused for a stale `attempt`, a stale `fence`, an expired `lease_until` and a job that is not `running`;
+  - `markUploaded` moves `allocated → uploaded`; from `unknown` or `uploaded` it refuses;
+  - a stale fence answers `lost_lease` and changes nothing;
+  - a cross-clinic call sees nothing and writes nothing.
+- [ ] **Step 2: Run and confirm the missing implementation.** `pnpm --filter @eyadex/worker test:db -- src/invoice-pdfs/__tests__/pdf-job-upload.db.spec.ts`.
+- [ ] **Step 3: Implement.** Allocation is an `INSERT … SELECT` from the locked job row so the database clock owns every deadline:
+
+  ```sql
+  INSERT INTO invoice_pdf_upload_attempts
+    (clinic_id,id,job_id,attempt,fence,state,storage_key,upload_deadline_at,created_at,updated_at)
+  SELECT j.clinic_id,$2,j.id,j.attempt,j.fence,'allocated',
+         'clinic/'||j.clinic_id::text||'/invoice-pdfs/'||j.id::text||'/'||$2::text,
+         LEAST(j.lease_until,j.deadline_at),clock_timestamp(),clock_timestamp()
+  FROM invoice_pdf_jobs j
+  WHERE j.clinic_id=$1 AND j.id=$3 AND j.status='running'
+    AND j.attempt=$4 AND j.fence=$5
+    AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()
+    AND LEAST(j.lease_until,j.deadline_at)>clock_timestamp()
+  FOR UPDATE
+  RETURNING id
+  ```
+
+  `markUploaded` and `markUnknown` are conditional updates on `(clinic_id,id,job_id,attempt,fence,state)` with `RETURNING`; zero rows throws a private `PdfUploadMiss` that rolls the transaction back, and a fresh tenant transaction rereads to answer `own_success` only when the persisted state matches this call exactly, otherwise `lost_lease`. Driver values are converted explicitly (`Number`, `BigInt`, `new Date`).
+- [ ] **Step 4: Re-run and commit.** `feat(worker): allocate and advance PDF upload attempts`.
+
+### Task 4: Publication
+
+**Files:** create `pg-pdf-publish.ts`, extend the facade, write `pdf-job-publish.db.spec.ts`.
+
+- [ ] **Step 1: Write failing DB tests** as `eyadex_app`:
+
+  - a live job with an `uploaded` attempt publishes: one `ready` artifact row, the upload becomes `published`, the job becomes `ready` with `ready_until = artifact.expires_at`, and `clinic_slot`, `lease_token`, `lease_until`, `deadline_at`, `next_attempt_at` and `error_code` are all NULL;
+  - `cipher_key_version` equals `cipher.writeVersion` and `byte_length` equals the plaintext length;
+  - a second publication for the same job is refused;
+  - publication after the lease expired is refused and changes nothing;
+  - a cross-clinic publication is refused;
+  - a lost lease answers `lost_lease` after the reread.
+- [ ] **Step 2: Run and confirm the missing implementation.**
+- [ ] **Step 3: Implement** as one transaction, in this order:
+
+  1. `SELECT … FROM invoice_pdf_jobs … FOR UPDATE`; require `status='running'`, the observed `attempt`/`fence`, and `lease_until` and `deadline_at` in the future.
+  2. `SELECT … FROM invoice_pdf_upload_attempts … FOR UPDATE`; require `state='uploaded'` and the same `attempt`/`fence`.
+  3. `INSERT INTO invoice_pdf_artifacts (clinic_id,id,job_id,upload_id,state,cipher_key_version,byte_length,published_at,expires_at) VALUES (…,'ready',$version,$length,clock_timestamp(),clock_timestamp()+interval '24 hours') RETURNING expires_at` — the trigger overwrites `published_at` and `expires_at`, the values only satisfy `NOT NULL`.
+  4. `UPDATE invoice_pdf_upload_attempts SET state='published' WHERE … AND state='uploaded' RETURNING id`.
+  5. `UPDATE invoice_pdf_jobs SET status='ready', ready_until=$expiresAt, clinic_slot=NULL, lease_token=NULL, lease_until=NULL, deadline_at=NULL, next_attempt_at=NULL, error_code=NULL, cleanup_due_at=NULL WHERE … AND status='running' AND attempt=$a AND fence=$f RETURNING id`.
+
+  The job CHECKs force steps 3–5 to move together: `ready` requires `ready_until`, and a non-live status requires `clinic_slot` and the lease trio to be NULL. Any zero-row step throws a private `PdfPublishMiss`, rolls the whole transaction back, and rereads in a new tenant transaction.
+- [ ] **Step 4: Re-run and commit.** `feat(worker): publish a ready PDF artifact`.
+
+### Task 5: Documentation and full verification
+
+- [ ] Append a P4b-1 section to `docs/adr/0038-bounded-pdf-job-ledger.md` describing the disabled upload, publication and object-store paths, and stating that the renderer, poller, sweeper, producers, HTTP answers and activation remain unimplemented.
+- [ ] Run `pnpm --filter @eyadex/worker typecheck`, `lint`, `test`, `test:db` and `build`; all must pass with exact counts.
+- [ ] Run Prettier on changed files and `git diff --check`; require no `db/sql`, workflow, `main.ts`, Dockerfile or API diff.
+- [ ] Run `clean-code-guard` and `test-guard`; fix blocking findings and rerun affected gates.
+- [ ] Commit docs as `docs(pdf): record the disabled artifact storage path` and deliver a Draft PR against `T3-CODE/p4a-invoice-pdf-lease`. No merge request and no HOLD lift.
+
+## Open items for later slices
+
+1. **Orphan objects.** An `unknown` or `uploaded` attempt that never publishes leaves an object and a row. The deleting/deleted transitions and the storage `delete` belong to the P4b-3 sweeper; P4b-1 only writes `unknown`.
+2. **Retention function.** `purge_invoice_pdf_evidence()` takes no clinic argument while all three tables are `FORCE ROW LEVEL SECURITY` with a clinic-scoped policy, and the dispatcher never sets `app.clinic_id`. Verify it can actually delete before any slice relies on it; if it cannot, that is a separate decision (a per-clinic caller or a SQL change).
+3. **`byte_length` semantics.** P5 must not use it as a content length for streaming; it records plaintext bytes. The object store reports the stored length.
+4. **Render-time gates.** The worker image needs the core-dump policy launcher (`assertPdfDumpPolicy` fails closed) — P4b-2.
+
+## Review verdicts
+
+| # | Finding | Sev | Verdict | Reason |
+| --- | --- | --- | --- | --- |
+| | _(filled by the plan critique before implementation)_ | | | |
