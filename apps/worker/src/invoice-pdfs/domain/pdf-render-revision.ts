@@ -1,0 +1,47 @@
+/** مراجعات العرض الثلاث التي تحرسها قاعدة البيانات، كنصوصها المخزّنة حتى لا يتحول bigint إلى number. */
+export interface PdfRenderRevisions {
+  readonly clinic: string;
+  readonly branch: string;
+  readonly patient: string;
+}
+
+// نفس تعبير الـ CHECK على `invoice_pdf_jobs.render_revision` (0077): أي قيمة تانية مرفوضة.
+const RENDER_REVISION = /^[A-Za-z0-9_.-]+:([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*)$/;
+// العمود `varchar(256)`، والـ API بيفرض نفس السقف في `pdfRevision`؛ الطول الزائد مرفوض هنا كمان.
+const RENDER_REVISION_MAX_LENGTH = 256;
+
+/**
+ * يستخرج مراجعات العرض الثلاث من هوية الرسم التي حملتها المهمة.
+ * @param renderRevision هوية الرسم كما خزّنتها قاعدة البيانات
+ * @returns المراجعات الثلاث كنصوص عشرية، جاهزة للمقارنة مع `pdf_display_revision::text`
+ * @throws TypeError لو القيمة مش بالشكل اللي بيشترطه الـ CHECK أو أطول من العمود
+ */
+export function pdfRenderRevisions(renderRevision: string): PdfRenderRevisions {
+  const match =
+    renderRevision.length > RENDER_REVISION_MAX_LENGTH
+      ? null
+      : RENDER_REVISION.exec(renderRevision);
+  if (match === null) throw new TypeError("invalid PDF render revision");
+  const [, clinic, branch, patient] = match;
+  return { clinic: clinic!, branch: branch!, patient: patient! };
+}
+
+/**
+ * يقارن هوية الرسم بمراجعات العرض المقروءة. بادئة الـ renderer إعداد نشر ولا تُقارن هنا.
+ * @param renderRevision هوية الرسم التي حملتها المهمة
+ * @param revisions مراجعات العرض المقروءة من قاعدة البيانات
+ * @returns true فقط لو المراجعات الثلاث متطابقة؛ القيمة غير القانونية تختلف عن أي مراجعة
+ */
+export function pdfRenderRevisionMatches(
+  renderRevision: string,
+  revisions: PdfRenderRevisions,
+): boolean {
+  const match =
+    renderRevision.length > RENDER_REVISION_MAX_LENGTH
+      ? null
+      : RENDER_REVISION.exec(renderRevision);
+  if (match === null) return false;
+  return (
+    match[1] === revisions.clinic && match[2] === revisions.branch && match[3] === revisions.patient
+  );
+}
