@@ -1,0 +1,174 @@
+import { DatabaseError, sql, type Database, type IdGenerator, type Tx } from "@eyadex/db";
+
+import { pdfStorageKey } from "../domain/pdf-artifact.ts";
+import type { PdfUploadState } from "../domain/pdf-publication.ts";
+import type { PdfFenceAnswer } from "../ports/pdf-job-store.ts";
+import type {
+  PdfUploadAllocation,
+  PdfUploadAllocationAnswer,
+  PdfUploadFence,
+  ReusablePdfUploadState,
+} from "../ports/pdf-artifact-ledger.ts";
+
+class PdfUploadMiss extends Error {}
+
+interface UploadRow {
+  readonly id: string;
+  readonly attempt: number | string;
+  readonly fence: string;
+  readonly state: PdfUploadState;
+  readonly storage_key: string;
+  readonly upload_deadline_at: string;
+  readonly window_open: boolean;
+}
+
+const UPLOAD_COLUMNS = sql`id,attempt,fence::text,state,storage_key,upload_deadline_at::text,
+  (upload_deadline_at>clock_timestamp()) AS window_open`;
+
+/**
+ * الحالة اللي تخلّي المحاولة صالحة للتخصيص المتكرر: `allocated` ونافذتها لسه مفتوحة، أو `uploaded`
+ * أو `published` حتى لو النافذة قفلت. أي حالة تانية — `unknown` أو تنظيف أو حذف — معناها إن
+ * المحاولة دي خلصت.
+ */
+function reusableState(row: UploadRow): ReusablePdfUploadState | undefined {
+  if (row.state === "uploaded" || row.state === "published") return row.state;
+  if (row.state === "allocated" && row.window_open) return "allocated";
+  return undefined;
+}
+
+export async function allocatePdfUpload(
+  db: Database,
+  ids: IdGenerator,
+  fence: PdfUploadFence,
+): Promise<PdfUploadAllocationAnswer> {
+  try {
+    return await db.withTenant(fence.clinicId, async (tx) => {
+      const existing = await readAttemptRow(tx, fence);
+      if (existing !== undefined) return answerFromRow(existing, fence);
+      const uploadId = ids.newId();
+      const storageKey = pdfStorageKey(fence.clinicId, fence.jobId, uploadId);
+      const inserted = await tx.execute<UploadRow>(sql`INSERT INTO invoice_pdf_upload_attempts
+        (clinic_id,id,job_id,attempt,fence,state,storage_key,upload_deadline_at,created_at,updated_at)
+        SELECT j.clinic_id,${uploadId}::uuid,j.id,j.attempt,j.fence,'allocated',
+          ${storageKey},
+          LEAST(j.lease_until,j.deadline_at),clock_timestamp(),clock_timestamp()
+        FROM invoice_pdf_jobs j
+        WHERE j.clinic_id=${fence.clinicId} AND j.id=${fence.jobId}::uuid AND j.status='running'
+          AND j.attempt=${fence.attempt} AND j.fence=${String(fence.fence)}
+          AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()
+          AND LEAST(j.lease_until,j.deadline_at)>clock_timestamp()
+        FOR UPDATE
+        RETURNING ${UPLOAD_COLUMNS}`);
+      const row = inserted[0];
+      if (row === undefined) throw new PdfUploadMiss();
+      return { kind: "applied", ...toAllocation(row, "allocated") };
+    });
+  } catch (error) {
+    if (!isUploadMiss(error)) throw error;
+    return rereadAllocation(db, fence);
+  }
+}
+
+export function markPdfUploaded(
+  db: Database,
+  fence: PdfUploadFence,
+  uploadId: string,
+): Promise<PdfFenceAnswer> {
+  return advanceUploadState(db, fence, uploadId, "uploaded");
+}
+
+export function markPdfUnknown(
+  db: Database,
+  fence: PdfUploadFence,
+  uploadId: string,
+): Promise<PdfFenceAnswer> {
+  return advanceUploadState(db, fence, uploadId, "unknown");
+}
+
+async function advanceUploadState(
+  db: Database,
+  fence: PdfUploadFence,
+  uploadId: string,
+  target: "uploaded" | "unknown",
+): Promise<PdfFenceAnswer> {
+  try {
+    return await db.withTenant(fence.clinicId, async (tx) => {
+      const updated = await tx.execute<{ id: string }>(sql`UPDATE invoice_pdf_upload_attempts
+        SET state=${target}
+        WHERE clinic_id=${fence.clinicId} AND id=${uploadId}::uuid AND job_id=${fence.jobId}::uuid
+          AND attempt=${fence.attempt} AND fence=${String(fence.fence)} AND state='allocated'
+        RETURNING id`);
+      if (updated.length !== 1) throw new PdfUploadMiss();
+      return { kind: "applied" };
+    });
+  } catch (error) {
+    if (!(error instanceof PdfUploadMiss)) throw error;
+    return rereadState(db, fence, uploadId, target);
+  }
+}
+
+async function readAttemptRow(tx: Tx, fence: PdfUploadFence): Promise<UploadRow | undefined> {
+  const rows = await tx.execute<UploadRow>(sql`SELECT ${UPLOAD_COLUMNS}
+    FROM invoice_pdf_upload_attempts
+    WHERE clinic_id=${fence.clinicId} AND job_id=${fence.jobId}::uuid AND attempt=${fence.attempt}`);
+  return rows[0];
+}
+
+async function rereadAllocation(
+  db: Database,
+  fence: PdfUploadFence,
+): Promise<PdfUploadAllocationAnswer> {
+  return db.withTenant(fence.clinicId, async (tx) => {
+    const row = await readAttemptRow(tx, fence);
+    return row === undefined ? { kind: "lost_lease" } : answerFromRow(row, fence);
+  });
+}
+
+async function rereadState(
+  db: Database,
+  fence: PdfUploadFence,
+  uploadId: string,
+  target: "uploaded" | "unknown",
+): Promise<PdfFenceAnswer> {
+  return db.withTenant(fence.clinicId, async (tx) => {
+    const [row] = await tx.execute<UploadRow>(sql`SELECT ${UPLOAD_COLUMNS}
+      FROM invoice_pdf_upload_attempts
+      WHERE clinic_id=${fence.clinicId} AND id=${uploadId}::uuid AND job_id=${fence.jobId}::uuid`);
+    const own =
+      row !== undefined &&
+      row.state === target &&
+      Number(row.attempt) === fence.attempt &&
+      BigInt(row.fence) === fence.fence;
+    return { kind: own ? "own_success" : "lost_lease" };
+  });
+}
+
+function answerFromRow(row: UploadRow, fence: PdfUploadFence): PdfUploadAllocationAnswer {
+  if (Number(row.attempt) !== fence.attempt || BigInt(row.fence) !== fence.fence) {
+    return { kind: "lost_lease" };
+  }
+  const state = reusableState(row);
+  return state === undefined
+    ? { kind: "lost_lease" }
+    : { kind: "own_success", ...toAllocation(row, state) };
+}
+
+function toAllocation(row: UploadRow, state: ReusablePdfUploadState): PdfUploadAllocation {
+  return {
+    uploadId: row.id,
+    storageKey: row.storage_key,
+    uploadDeadlineAt: new Date(row.upload_deadline_at),
+    state,
+  };
+}
+
+/**
+ * الإخفاق مش بس صفر صفوف: قيد التفرّد بيترفع `23505` من أي قيد من قيود التفرّد التلاتة، والحارس
+ * `invoice_pdf_upload_guard` بيرمي `P0001` لما النافذة تقفل بين ساعة الجملة وساعة قراءته. الاتنين
+ * بيتعاملوا كإخفاق: المعاملة بترجع، والرد بيتبني من الصف الموجود.
+ */
+function isUploadMiss(error: unknown): boolean {
+  if (error instanceof PdfUploadMiss) return true;
+  if (!(error instanceof DatabaseError)) return false;
+  return error.code === "23505" || error.code === "P0001";
+}
