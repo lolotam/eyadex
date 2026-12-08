@@ -44,7 +44,8 @@
 - No patient data in logs, argv, temp files or caches; no document bytes, child stderr, paths or native
   exception text in any error. Child stderr stays discarded and the child environment stays empty.
 - No `db/sql` file, no migration, no `apps/api` **TypeScript source** change. The only API-side edits are
-  `apps/api/assets/invoice-pdf/render.mjs`, `apps/api/assets/invoice-pdf/README.md`,
+  `apps/api/assets/invoice-pdf/render.mjs`, `apps/api/assets/invoice-pdf/qpdf-memory.cc`,
+  `apps/api/assets/invoice-pdf/README.md`,
   `apps/api/src/modules/billing/__tests__/pdf-process.spec.ts` and
   `apps/api/src/modules/billing/__tests__/typst-invoice-pdf.spec.ts`.
 - Nothing may be imported by the production composition: `apps/worker/src/main.ts` and `worker.ts` stay
@@ -71,12 +72,19 @@
 
 - `render.mjs` — the child deadline and the PDF bound come from `config.executionMs` / `config.outputBytes`
   (a present-but-invalid value is a fatal configuration error, not a silent default); the sentinel exit code.
+- `qpdf-memory.cc` — the memory bridge's oversize final PDF returns the **sentinel exit code 3** instead of
+  the generic 2, so the terminal classification survives the native cap. The research copy under
+  `docs/superpowers/plans/evidence/2026-11-04-pdf-reproduction/` is a dated reproduction artefact and stays
+  unchanged; the production image is the one `docker/tests/pdf-toolchain.mjs` proves.
 - `README.md` — the limits paragraph.
 
-**`apps/api/src/modules/billing/__tests__/`** (modified — assertions only)
+**`apps/api/src/modules/billing/__tests__/`** (modified — assertions only, plus one cross-platform spawn)
 
-- `pdf-process.spec.ts` — the overflow case expects `pdf_size_limit`; the ceiling case uses `60001`.
-- `typst-invoice-pdf.spec.ts` — the argv JSON gains `executionMs: 5000` and `outputBytes: 5_242_880`.
+- `pdf-process.spec.ts` — the overflow case expects `pdf_size_limit`; the ceiling case uses `60001`; the
+  missing-binary case asserts the fixed code.
+- `typst-invoice-pdf.spec.ts` — the argv JSON gains `executionMs: 5000` and `outputBytes: 5_242_880`, and a
+  new parameterised case spawns `render.mjs` to prove exit `4` for eight invalid contracts with empty
+  stdout and stderr. It needs no native tool, so it runs on every platform.
 
 **`apps/worker`** (new unless marked)
 
@@ -98,6 +106,10 @@
 
 **`docker/` and CI**
 
+- `docker/tests/pdf-oversize-bridge.sh` _(new)_ — a two-line stub that exits 3, so the in-image check can
+  prove the child maps a step's own oversize sentinel.
+- `docker/tests/pdf-toolchain.mjs` _(modified)_ — the sentinel and invalid-contract refusals of the
+  production child.
 - `docker/tests/pdf-worker-toolchain.mjs` _(new)_ — the in-image check for the worker image.
 - `.github/workflows/ci.yml` _(modified)_ — `worker-image` gains the architecture rejection and the two in-image checks.
 
@@ -111,7 +123,7 @@
 
 ## Task 1 — the runtime contract
 
-- [ ] **Step 1: Write the failing specs.**
+- [x] **Step 1: Write the failing specs.**
   - `packages/invoice-pdf/src/runtime/pdf-process-limits.spec.ts`:
     1. a default instance exposes `limits` `{ executionMs: 5000, queueMs: 2000, outputBytes: 5_242_880, cleanupMs: 1000 }`;
     2. `{ executionMs: 5_001 }` and `{ executionMs: 60_000 }` are accepted; `{ executionMs: 60_001 }`,
@@ -122,23 +134,35 @@
     4. a child killed at the default 5 s bound rejects `pdf_render_failed` (this case needs
        `{ timeout: 15_000 }`, because Vitest's own default is 5 000 ms);
     5. a non-zero exit and a missing binary still reject `pdf_render_failed`;
-    6. after a cleanup failure, and after an unconfirmed group exit on Linux, the instance refuses new
-       work with `PdfCleanupError` (this case is gated on `process.platform === "linux"`).
+    6. after a cleanup failure, and after an unconfirmed group exit, the instance refuses **new** work with
+       `PdfCleanupError`, while a size overflow and a sentinel exit stay classified even when that group exit
+       is unconfirmed; a sibling pipeline that reaped its own group still receives its bytes. The group case
+       spies `process.platform` to `linux` and mocks the probe, so it runs on every host.
   - `packages/invoice-pdf/src/runtime/typst-invoice-pdf.spec.ts`: the argv JSON carries
     `executionMs` and `outputBytes` from the constructor limits, and a rejected
-    `PdfProcessError("pdf_render_failed", 3)` surfaces as `pdf_size_limit`.
-- [ ] **Step 2: Run and confirm the missing behaviour.** `pnpm --filter @eyadex/invoice-pdf test`.
-- [ ] **Step 3: Implement.**
+    `PdfProcessError("pdf_render_failed", 21)` surfaces as `pdf_size_limit`; every other rejection — including
+    `pdf_busy` with exit `21` and `pdf_render_failed` with exit `1`, `3` or `4` — passes through by identity.
+  - `apps/api/src/modules/billing/__tests__/typst-invoice-pdf.spec.ts`: eight invalid contracts make the child
+    exit `4` with empty stdout and stderr. `render.mjs` refuses before it reads stdin, so this needs no native
+    tool and runs on every platform.
+  - `docker/tests/pdf-toolchain.mjs`: the in-image proof of exit `21` (a real Typst PDF against
+    `outputBytes: 1024`, and a step exiting `21` through `docker/tests/pdf-oversize-bridge.sh`) and of exit `4`.
+- [x] **Step 2: Run and confirm the missing behaviour.** `pnpm --filter @eyadex/invoice-pdf test`.
+- [x] **Step 3: Implement.**
   - `pdf-process.ts`: `const defaults` (5 000 / 2 000 / 5 242 880 / 1 000) and `const ceiling`
-    (60 000 / 2 000 / 5 242 880 / 1 000); the constructor merges over `defaults` and validates against
-    `ceiling`; `readonly limits` returns the effective values; `execute` sets an `overflow` flag when
-    `size > limits.outputBytes` and rejects `new PdfProcessError(overflow ? "pdf_size_limit" : "pdf_render_failed", code ?? undefined)`;
-    `acquire()` and `release()` reject with `PdfCleanupError` while `unavailable`. Export the limits type
-    as `PdfProcessLimits`.
+    (60 000 / 2 000 / 5 242 880 / 1 000); the constructor drops explicitly-undefined keys, merges over
+    `defaults`, validates against `ceiling` and freezes the result; `readonly limits` returns the effective
+    values; `execute` sets an `overflow` flag when `size > limits.outputBytes` and rejects
+    `new PdfProcessError(overflow ? "pdf_size_limit" : "pdf_render_failed", code ?? undefined)`;
+    `acquire()` rejects with `PdfCleanupError` while `unavailable`, `prepareWithinDeadline`'s timeout rejects
+    the same error, and `release()` refuses its queued waiters with it **without throwing**, so a sibling's
+    poisoning cannot discard this pipeline's own outcome. A dispose failure poisons the instance but never
+    overwrites an existing failure, so a size overflow stays terminal. Export the limits type as
+    `PdfProcessLimits`.
   - `typst-invoice-pdf.ts`: `constructor(paths: TypstPdfRuntimePaths, limits: Partial<PdfProcessLimits> = {})`,
     `private readonly process = new MemoryPdfProcess(limits)`, and `executionMs` plus `outputBytes` from
     `this.process.limits` inside the argv JSON; `render` maps a rejection whose `exitCode` is the sentinel
-    `3` to `new PdfProcessError("pdf_size_limit", 3)`. Its Arabic JSDoc moves in the same commit.
+    `21` **and** whose `code` is `pdf_render_failed` to `new PdfProcessError("pdf_size_limit", 21)`. Its Arabic JSDoc moves in the same commit.
   - `render.mjs`:
     ```js
     const executionMs = config.executionMs === undefined ? 5000 : config.executionMs;
@@ -148,14 +172,21 @@
       process.exit(4);
     ```
     then `const deadline = Date.now() + executionMs;`, a `PDF_HARD_CAP = 8 * 1024 * 1024` `maxBuffer` on the
-    two PDF steps, and after each of them
-    `if (result.error?.code === "ENOBUFS" || result.stdout.length > outputBytes) { process.exitCode = 3; throw new Error(); }`
-    — the sentinel wins over the generic `catch`. Verify the real `spawnSync` error code before relying on
+    two PDF steps, and inside `run()` — **before** the generic `result.error || result.status !== 0` test,
+    which would otherwise hide it — the sentinel test, gated on `outputLimit !== undefined` so a `to-json`
+    step can never be mistaken for one:
+    `outputLimit !== undefined && (result.error?.code === "ENOBUFS" || result.status === 21 || (result.stdout?.length ?? 0) > outputLimit)`,
+    which sets a module-scope `overflowed` flag, sets `process.exitCode = 21` and throws; the outer `catch`
+    leaves the sentinel alone when that flag is set. Verify the real `spawnSync` error code before relying on
     it; the byte-length check must stand alone.
+  - `qpdf-memory.cc`: the memory bridge's `from-json` size cap returns the sentinel exit `21` instead of the
+    generic `2`, so a final PDF above 5 MiB is still a terminal size failure rather than three retries.
+    **21, not 3:** Node reserves exit codes 1 to 14 for its own internal failures, and this script runs under
+    Node, so a runtime crash of the script itself must never be read as an oversize document.
   - `apps/api/assets/invoice-pdf/README.md`: the limits paragraph.
   - The two API specs: the overflow case expects `pdf_size_limit`; the ceiling case uses `60001`; the argv
     expectation gains `executionMs: 5000` and `outputBytes: 5_242_880`, which pins the API adapter's bound.
-- [ ] **Step 4: Re-run and commit.** `pnpm --filter @eyadex/invoice-pdf test`,
+- [x] **Step 4: Re-run and commit.** `pnpm --filter @eyadex/invoice-pdf test`,
       `pnpm --filter @eyadex/invoice-pdf build`, `pnpm --filter @eyadex/api test`, then
       `feat(invoice-pdf): bound a worker render and name a size overflow`.
 
@@ -377,6 +408,50 @@
    `typst-invoice-pdf.spec.ts`; no API-level test asserts the adapter's own constructor limit.
 10. **The model builder rejects more than 50 lines and blank patient names.** Those are `invalid_model`
     (terminal) for the worker; the admission path in the API is what should refuse them earlier.
+11. **The API adapter collapses `pdf_size_limit` to `pdf_render_failed`.**
+    `apps/api/src/modules/billing/rendering/invoice-pdf-document.ts` maps every non-`pdf_busy`
+    `PdfProcessError` to `pdf_render_failed`, and `ApiErrorCode` has no `pdf_size_limit`. Unreachable today
+    (the API renderer is not wired), and this slice forbids an `apps/api` TypeScript source change; revisit
+    when the API renderer is wired or when P5 defines the HTTP error for a worker-rendered job.
+12. **The intermediate Typst PDF stays bounded by `outputBytes`.** One reviewer asked to bound only the
+    final PDF, because `qpdf from-json` can shrink an intermediate. The other pointed at ADR-0037, which
+    contracts _both_ PDFs at 5 MB, and at the fact that Typst output is deterministic for a fixed snapshot,
+    so a retry cannot change the answer. The intermediate bound stays, and a document above it is terminal.
+13. **A poisoned instance keeps admitting work for up to one second.** `execute` sets `unavailable` inside
+    the `pdfProcessGroupGone` continuation, and that probe polls for up to 1 000 ms, so two new pipelines
+    can be admitted while the group is still unconfirmed. Pre-existing and harmless (each new pipeline
+    confirms its own group), but a future slice may set a synchronous flag in the `close` handler and have
+    `acquire()` refuse while it is set.
+14. **The sentinel exit code 21 is a convention, not a standard.** It is outside Node's 1–14 range and
+    outside the memory bridge's generic exit 2, which is what makes it safe. A future tool added to the
+    pipeline must not reuse 21 for anything else.
+
+## Task 1 review outcomes
+
+Two independent reviews of the implemented Task 1 ran (a read-only Antigravity Carbon run and an
+independent MiniMax M4 verifier); both answered `changes required`. Every blocking finding is applied.
+
+| #   | Finding                                                                                                                                                                   | Sev | Applied as                                                                                                                                                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | The memory bridge still capped the final PDF at 5 MiB with a generic exit 2, so the final-stage overflow could never become `pdf_size_limit`                              | P1  | `qpdf-memory.cc` returns the sentinel exit for that one condition; `render.mjs` treats any step's sentinel exit as the sentinel.                                              |
+| 2   | `release()` threw `PdfCleanupError` out of `finally`, and `execute` branched on the instance-wide `unavailable`, so a sibling's poisoning corrupted an in-flight pipeline | P1  | `release()` is accounting only; `execute` decides on its own group result; the dispose failure no longer overwrites an existing failure. A sibling regression spec was added. |
+| 3   | Nothing executed the child's sentinel / exit 4 contract                                                                                                                   | P1  | `docker/tests/pdf-toolchain.mjs` proves the sentinel (byte bound and step sentinel) and exit 4 in the image; the API spec proves exit 4 on every platform.                    |
+| 4   | `limits` was mutable after the constructor validated it                                                                                                                   | P2  | The four fields are `readonly` and the effective object is frozen; a spec proves the immutability.                                                                            |
+| 5   | The spec's group mock replaced the kernel probe for the whole file, the Linux case was skipped, and the accept/refuse assertions were thin                                | P2  | The mock delegates to the real probe by default, the case runs on every platform, and the accept cases assert the effective values.                                           |
+| 6   | The pass-through loop did not pin the remap's `code` half, and the missing-binary assertion accepted any `PdfProcessError`                                                | P2  | The loop gained `pdf_busy` with the sentinel exit, `pdf_render_failed` with no exit, exit 1, exit 3 and exit 4; both missing-binary cases assert the fixed code.              |
+| 7   | The README claimed no exit code writes anything, and a rewrap left an orphaned line                                                                                       | P2  | The claim is scoped to the failures the script detects, the native sentinel is documented, and the orphaned line is joined.                                                   |
+
+Round 2 ran the same two reviewers over the fixed change set; both answered
+`approve with non-blocking findings`. Every remaining finding was applied.
+
+| #   | Finding                                                                                                                                                | Sev | Applied as                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | The sibling regression decided its ordering by a 200 ms wall-clock cushion, so a loaded runner could flip which pipeline consumed the mocked refusal   | P2  | The healthy pipeline's `prepare` awaits the poisoning pipeline, so the probe order is decided by control flow, not by timing.                    |
+| 2   | `docker/tests` had no `.gitattributes`, so a Windows checkout could turn the stub's shebang into `#!/bin/sh\r\n` and break the in-image case           | P2  | `docker/tests/.gitattributes` pins `*.sh text eol=lf`.                                                                                           |
+| 3   | Exit 3 was overloaded: Node reserves 1 to 14 for its own internal failures, so a runtime crash of `render.mjs` would have become a terminal size limit | P2  | The sentinel moved to **21** in `qpdf-memory.cc`, `render.mjs`, `typst-invoice-pdf.ts`, the specs and the in-image stub.                         |
+| 4   | `Object.freeze({ ...defaults, ...limits })` let an explicitly `undefined` key override the default and fail construction                               | P2  | The constructor drops explicitly-undefined keys before merging.                                                                                  |
+| 5   | The plan's `run()` snippet omitted the `outputLimit !== undefined` gate, and its File map and steps omitted the round-1 additions                      | P2  | The snippet, the File map and Steps 1 and 3 now match the code, including the cross-platform exit-4 case and the `prepareWithinDeadline` change. |
+| 6   | The API spec's missing-binary case still accepted any `PdfProcessError`                                                                                | P2  | It asserts `{ code: "pdf_render_failed" }`.                                                                                                      |
 
 ## Plan review outcomes
 
