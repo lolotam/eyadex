@@ -136,6 +136,45 @@ Publication/currentness, producers, polling, model loading, rendering, storage,
 encryption, cleanup execution, HTTP responses and activation remain unimplemented and
 under their existing HOLDs. No migration, worker registration or deployment is included.
 
+## P4b-1: disabled artifact storage and publication
+
+`PgPdfArtifactLedger` implements an unregistered worker-side upload-attempt ledger and
+artifact publication without changing the ledgers or any production composition. Every
+operation runs as `eyadex_app` through `withTenant`; nothing imports it.
+
+Allocation is an `INSERT … SELECT` from the locked job row, so the database clock owns the
+upload deadline, which is `LEAST(lease_until, deadline_at)`. It is re-entrant inside a live
+window and never re-arms an attempt: `eyadex_app` cannot update `upload_deadline_at`, so a
+repeat call answers from the persisted row — `own_success` with the existing key and deadline
+for `allocated`, `own_success` with the state for `uploaded` or `published` (never upload
+again), and `lost_lease` for a closed window, `unknown`, or a cleaning row. `markUploaded` and
+`markUnknown` are conditional writes on the upload row; a guard raise and any unique violation
+roll the transaction back and reread.
+
+Publication is one transaction: lock the job row, recheck liveness after the lock, lock the
+`uploaded` attempt, insert the `ready` artifact, move the attempt to `published`, and move the
+job to `ready` with `ready_until` equal to the artifact's `expires_at` and every lease column
+cleared. The one-ready constraint and the existing guards force the three rows to move
+together. The job guard does not check the lease clock on `running → ready`, so the adapter
+repeats both clock predicates after the row lock and on the final write. A zero-row step rolls
+back and rereads in a new tenant transaction; `own_success` requires the exact persisted job,
+attempt, artifact and payload (`cipher_key_version`, `byte_length`) that this call would have
+written.
+
+`S3PdfBlobStore` writes private objects under
+`clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>` on a bucket that must not be versioned,
+tags them `eyadex-kind=invoice-pdf`, and refuses any other key shape. It reads no environment
+variable; the bucket name and the feature gate belong to the composition root in P4b-3.
+`byte_length` records the plaintext length the domain validates against 1..5 242 880; the
+object store reports the stored length.
+
+Real PostgreSQL tests cover allocation, both conditional writes, publication, lock-wait expiry,
+cross-clinic denial, byte bounds and capacity release as the actual `eyadex_app` LOGIN role.
+
+The renderer, poller, sweeper, producers, HTTP answers, download path and activation remain
+unimplemented and under their existing HOLDs. No migration, worker registration or deployment
+is included.
+
 ## Release boundary (unchanged)
 
 This draft remains unmerged while its shared-migration HOLD is active. `db/sql` is
