@@ -1,0 +1,36 @@
+import type { InvoicePdfModel } from "@eyadex/invoice-pdf";
+import { TypstInvoicePdfRenderer, type TypstPdfRuntimePaths } from "@eyadex/invoice-pdf/runtime";
+
+import type { PdfModelRenderer } from "../ports/pdf-model-renderer.ts";
+import { pdfRenderFailure } from "./pdf-render-failure.ts";
+
+/**
+ * محوّل يرسم نموذج الفاتورة بأدوات Typst المشتركة خلف منفذ الرسم.
+ *
+ * المسارات وحدّ التنفيذ وسائط مُنشئ لا متغيرات بيئة، فملكيتها عند جذر التكوين في P4b-3؛
+ * والمحوّل لا يقرأ أي إعداد من البيئة ولا يحضّر شعارًا، لأن العامل لا يملك مصدر بايتات
+ * طبي في هذه الشريحة.
+ */
+export class TypstPdfModelRenderer implements PdfModelRenderer {
+  private readonly renderer: TypstInvoicePdfRenderer;
+
+  /**
+   * @param paths مسارات نشر موثوقة ومطلقة لأدوات الرسم
+   * @param executionMs حدّ التنفيذ بالميلي ثانية؛ يرفضه المصيّر إن خرج عن السقف
+   */
+  constructor(paths: TypstPdfRuntimePaths, executionMs: number) {
+    this.renderer = new TypstInvoicePdfRenderer(paths, { executionMs });
+  }
+
+  /**
+   * @param model نموذج الطباعة المبني من لقطة الرسم
+   * @returns بايتات PDF كما أرجعها المصيّر، بلا تعديل
+   */
+  async render(model: InvoicePdfModel): Promise<Uint8Array> {
+    try {
+      return await this.renderer.render(model);
+    } catch (error) {
+      pdfRenderFailure(error);
+    }
+  }
+}

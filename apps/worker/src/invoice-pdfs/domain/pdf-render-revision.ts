@@ -36,12 +36,16 @@ export function pdfRenderRevisionMatches(
   renderRevision: string,
   revisions: PdfRenderRevisions,
 ): boolean {
-  const match =
-    renderRevision.length > RENDER_REVISION_MAX_LENGTH
-      ? null
-      : RENDER_REVISION.exec(renderRevision);
-  if (match === null) return false;
+  // Through the parser, so the length bound and the expression exist in one place and cannot drift.
+  let parsed: PdfRenderRevisions;
+  try {
+    parsed = pdfRenderRevisions(renderRevision);
+  } catch {
+    return false;
+  }
   return (
-    match[1] === revisions.clinic && match[2] === revisions.branch && match[3] === revisions.patient
+    parsed.clinic === revisions.clinic &&
+    parsed.branch === revisions.branch &&
+    parsed.patient === revisions.patient
   );
 }
