@@ -15,7 +15,7 @@
 | Where rendering runs  | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (P4b-3). P4b-2 wires nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Worker render bound   | **30 s**. The job's execution deadline is 60 s from the claim and cannot be extended (`heartbeatPdfJob` caps `lease_until` at `deadline_at`), so a render that used the whole 60 s could never publish. 30 s + 2 s queue + 1 s cleanup leaves 27 s for sealing, upload and publication.                                                                                                                                                                                                                                                                                                                              |
 | Runtime ceiling       | `MemoryPdfProcess` keeps **5 s as its default** and raises its **ceiling to 60 s** (ADR-0038's approved worker execution bound). The API adapter passes no limits, so the synchronous API path is unchanged — and the API spec pins that.                                                                                                                                                                                                                                                                                                                                                                            |
-| Size overflow         | A third `PdfProcessError` code, `pdf_size_limit`. It must be reachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 and the parent can never see an overflow. `render.mjs` therefore takes `outputBytes` from the argv JSON, raises those two steps' `maxBuffer` above the contract, checks the produced bytes itself, and exits with the **sentinel code 3**; `TypstInvoicePdfRenderer.render` maps `PdfProcessError("pdf_render_failed", 3)` to `pdf_size_limit`. The parent's own stdout overflow stays `pdf_size_limit`. |
+| Size overflow         | A third `PdfProcessError` code, `pdf_size_limit`. It must be reachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 and the parent can never see an overflow. `render.mjs` therefore takes `outputBytes` from the argv JSON, raises those two steps' `maxBuffer` above the contract, checks the produced bytes itself, and exits with the **sentinel code 21**; `TypstInvoicePdfRenderer.render` maps `PdfProcessError("pdf_render_failed", 21)` to `pdf_size_limit`. The parent's own stdout overflow stays `pdf_size_limit`. |
 | Invalid model         | The model builder's `pdf_model_invalid` maps to the existing terminal `invalid_model`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Other render failures | A new `pdf_render_failed` cause maps to the retryable `store_unavailable` with its own log code. A new `pdf_renderer_unavailable` cause does the same for `PdfCleanupError`, which Task 1 also raises when an instance is already unavailable.                                                                                                                                                                                                                                                                                                                                                                       |
 | Assets                | The worker image copies the API-owned `apps/api/assets/invoice-pdf/*.mjs` and `apps/api/assets/fonts` **from the same repository files**. Nothing moves, nothing is duplicated in the repository, and the native recipe stays in `build-native.sh`.                                                                                                                                                                                                                                                                                                                                                                  |
@@ -72,7 +72,7 @@
 
 - `render.mjs` — the child deadline and the PDF bound come from `config.executionMs` / `config.outputBytes`
   (a present-but-invalid value is a fatal configuration error, not a silent default); the sentinel exit code.
-- `qpdf-memory.cc` — the memory bridge's oversize final PDF returns the **sentinel exit code 3** instead of
+- `qpdf-memory.cc` — the memory bridge's oversize final PDF returns the **sentinel exit code 21** instead of
   the generic 2, so the terminal classification survives the native cap. The research copy under
   `docs/superpowers/plans/evidence/2026-11-04-pdf-reproduction/` is a dated reproduction artefact and stays
   unchanged; the production image is the one `docker/tests/pdf-toolchain.mjs` proves.
@@ -474,6 +474,9 @@
     the file is the slice's own record and was already over at HEAD. A follow-up must split it (the
     review-outcome sections are the obvious candidate for a sibling file), or the owner must say whether
     plan documents are exempt from §4.
+21. **`pdfRenderRevisionMatches` has no production consumer.** `clean-code-guard` flagged it: the reader
+    compares the revisions in SQL, so only the domain spec uses the matcher. It is kept because P4b-3 is
+    expected to consume it; if P4b-3 does not, delete the function and its `describe` rather than carry it.
 
 ## Task 1 review outcomes
 
@@ -583,6 +586,26 @@ P0 and no P1. Every finding is applied except the two marked "not applied".
 The check now runs in about 11 s in the worker image. `ci.yml` is 296 lines and
 `pdf-worker-toolchain.mjs` 290.
 
+## Task 5 guard outcomes
+
+`clean-code-guard` and `test-guard` ran over the whole slice diff (`0a21b7d1..HEAD`, 33 files). **Both
+returned 0 blocking findings**; 7 + 8 non-blocking findings are recorded here with their decision. The
+guards also re-ran the changed unit specs (invoice-pdf 35 pass, worker `invoice-pdfs` 122 pass, API PDF
+specs 37 pass), rebuilt both images, and re-ran both in-image checks.
+
+| #   | Guard | Finding                                                                                                              | Decision                                                                                     |
+| --- | ----- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 1   | clean | `pdfRenderRevisionMatches` has no production consumer; the reader compares in SQL                                    | Kept for the P4b-3 consumer the plan assumes. Open item 21 makes deletion the fallback.       |
+| 2   | clean | `render.mjs` exits 4 for an invalid contract, and 4 is Node's own internal runtime failure code                       | Follow-up. Diagnostics only: the parent maps any non-21 code to `pdf_render_failed`, and the parent validates the same bounds before spawning. |
+| 3   | clean | The `run` closure in `render.mjs` takes five parameters                                                              | Follow-up (object parameter).                                                                |
+| 4   | clean | `toSnapshot` in `pg-pdf-render-inputs.ts` is about 48 lines                                                          | Follow-up (split into invoice / header / lines).                                              |
+| 5   | clean | The `release()` comment ended in a non-sequitur ("so release never throws")                                           | **Applied now** — the clause is removed.                                                      |
+| 6   | clean | The two in-image checks each define a local `refused(config, expected)` with the same contract                       | Follow-up (extract `docker/tests/pdf-refusals.mjs`).                                          |
+| 7   | clean | `pdf-process.ts` strips explicitly-`undefined` keys before merging, and no caller passes one                         | Follow-up; harmless while no caller reads a config object.                                    |
+| 8   | test  | The adapter spec mocks a workspace package and asserts what the mock received                                         | Kept. Mitigated by `pdf-worker-toolchain.mjs`, which constructs the real adapter from `/app/dist` and renders a real PDF. |
+| 9   | test  | Three adapter tests re-verify the translator; one pass-through assertion; a cast instead of a real model             | Follow-up (keep one translator case, use `invoicePdfModel`).                                  |
+| 10  | test  | Five value-only failure cases are separate tests; a call-count assertion; a constant pin; a pin the types enforce    | Kept: the names read as requirements and the bound contract is published.                      |
+
 ## Plan review outcomes
 
 Two independent reviews of this plan ran (a read-only Antigravity Carbon run and an independent MiniMax M4
@@ -590,7 +613,7 @@ verifier); both answered `changes required`. Every finding was applied to the pl
 
 | #   | Finding                                                                                                                                                              | Sev | Applied as                                                                                                                                                     |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | `pdf_size_limit` is unreachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 | P1  | `render.mjs` takes `outputBytes`, raises the hard cap, checks the produced bytes and exits with the sentinel code 3; the renderer maps it to `pdf_size_limit`. |
+| 1   | `pdf_size_limit` is unreachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 | P1  | `render.mjs` takes `outputBytes`, raises the hard cap, checks the produced bytes and exits with the sentinel code 21; the renderer maps it to `pdf_size_limit`. |
 | 2   | The reader checked only `invoices.version`, ignoring the three guarded display revisions in `render_revision`                                                        | P1  | `read()` takes `renderRevision`; the statement filters on the three revisions; three new spec cases.                                                           |
 | 3   | Two statements in one `READ COMMITTED` transaction can tear totals against lines                                                                                     | P1  | One statement with a `jsonb_agg` subquery for the ordered active lines.                                                                                        |
 | 4   | The API spec `typst-invoice-pdf.spec.ts` asserts the exact argv JSON and breaks when `executionMs` is added                                                          | P1  | The file is now an allowed API-side edit; the expectation gains `executionMs: 5000` and `outputBytes: 5_242_880`, which pins the API adapter's bound.          |

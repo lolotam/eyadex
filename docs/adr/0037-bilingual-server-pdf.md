@@ -94,3 +94,13 @@ handle. The API adapter resolves its own `render.mjs` and retains logo retrieval
 validation and temporary-file creation. Native/template assets stay API-owned.
 Root exports remain pure; API/worker activation and performance, crash, logo and
 staging HOLD gates remain unchanged.
+
+## P4b-2: the worker image and the worker reads (ADR-0039)
+
+The worker image now packages this toolchain from the same repository files, with the recipe in
+`build-native.sh` and the launcher entrypoint mandatory because `assertPdfDumpPolicy` fails closed without
+it. The worker owns its own render-input reads under RLS and reuses neither the API reader nor
+`InvoicePdfDocument` (no cross-app import); `invoicePdfModel` stays the single source of the model shape.
+The API's own five-second default, its asset ownership and its synchronous path are unchanged. ADR-0039
+records the worker bound (30 s inside the 60 s job deadline), the failure mapping and the CI checks.
+Release remains HOLD.
