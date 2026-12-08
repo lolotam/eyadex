@@ -183,7 +183,7 @@ export class MemoryPdfProcess {
 
   private release(): void {
     // Accounting only: a sibling pipeline that poisoned the instance must not turn
-    // this call's own outcome into a refusal, so release never throws.
+    // this call's own outcome into a refusal.
     if (this.unavailable) {
       this.active--;
       for (const waiter of this.queue.splice(0)) {
