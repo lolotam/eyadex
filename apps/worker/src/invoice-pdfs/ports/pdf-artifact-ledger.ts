@@ -1,3 +1,5 @@
+import type { FieldCipher } from "@eyadex/secrets";
+
 import type { PdfUploadState } from "../domain/pdf-publication.ts";
 import type { PdfFenceAnswer, PdfJobFence } from "./pdf-job-store.ts";
 
@@ -35,6 +37,12 @@ export type PdfUploadAllocationAnswer =
   | ({ readonly kind: "applied" | "own_success" } & PdfUploadAllocation)
   | { readonly kind: "lost_lease" };
 
+/** ما بيتسجّل مع الأثر المنشور: طول النص الصريح، ومفتاح التشفير اللي الملف اتختم بيه. */
+export interface PdfPublication {
+  readonly cipher: FieldCipher;
+  readonly plainLength: number;
+}
+
 /** عقد دفتر محاولات رفع الـ PDF داخل نطاق العيادة. */
 export interface PdfArtifactLedger {
   /**
@@ -67,4 +75,27 @@ export interface PdfArtifactLedger {
    *   أو `lost_lease` في أي حالة تانية
    */
   markUnknown(fence: PdfUploadFence, uploadId: string): Promise<PdfFenceAnswer>;
+
+  /**
+   * ينشر أثر PDF: مهمة `running` بمحاولة `uploaded` بتطلع `ready`، والأثر بيتسجّل `ready`.
+   *
+   * المعاملة واحدة وبالترتيب ده: قفل صف المهمة، قفل صف المحاولة، إدراج الأثر، تحويل المحاولة
+   * لـ `published`، وتحويل المهمة لـ `ready` مع `ready_until` = `expires_at` بتاع الأثر وتفريغ
+   * أعمدة التأجير. أي خطوة ما ترجّعش صف بترجّع المعاملة كلها، والرد بيتبني من إعادة قراءة في
+   * معاملة جديدة.
+   *
+   * طول النص الصريح بيتحقق منه قبل ما أي معاملة تفتح، فالخروج عن الحدود `RangeError` مش
+   * `lost_lease`.
+   *
+   * @param fence سياج المحاولة
+   * @param uploadId معرّف محاولة الرفع
+   * @param publication طول النص الصريح ومفتاح التشفير اللي الملف اتختم بيه
+   * @returns `applied`، أو `own_success` لو الأثر منشور قبل كده بنفس السياج ونفس المحاولة ونفس
+   *   الحمولة، أو `lost_lease` في أي حالة تانية
+   */
+  publish(
+    fence: PdfUploadFence,
+    uploadId: string,
+    publication: PdfPublication,
+  ): Promise<PdfFenceAnswer>;
 }

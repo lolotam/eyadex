@@ -102,13 +102,13 @@ describe("pdf artifact transitions", () => {
 
 describe("pdfReadyUntil", () => {
   it("mirrors the artifact expiry unchanged", () => {
-    const expiresAt = new Date("2026-12-08T12:00:00.000Z");
+    const expiresAt = "2026-12-08 12:00:00.123456+00";
     expect(pdfReadyUntil(expiresAt)).toBe(expiresAt);
   });
 
   it("refuses a missing expiry instead of mirroring an empty value", () => {
     expect(() => pdfReadyUntil(null)).toThrow(TypeError);
-    expect(() => pdfReadyUntil(undefined as unknown as Date)).toThrow(TypeError);
-    expect(() => pdfReadyUntil(new Date("not a date"))).toThrow(TypeError);
+    expect(() => pdfReadyUntil(undefined as unknown as string)).toThrow(TypeError);
+    expect(() => pdfReadyUntil("   ")).toThrow(TypeError);
   });
 });

@@ -79,11 +79,15 @@ export function pdfArtifactTransitionAllowed(
  * المهمة `ready` لازم يحمل نفس `expires_at` بتاع الأثر بالظبط؛ مفيش إعادة
  * حساب ولا تقريب، والقاعدة بتفرض نفس اللحظة في الكتابة الواحدة.
  *
- * @param expiresAt تاريخ انتهاء الأثر
- * @returns نفس التاريخ من غير أي تعديل
+ * القيمة بتيجي نص من القاعدة (`expires_at::text`) وتترجع `::timestamptz` جوه نفس المعاملة،
+ * عشان الميكروثانية ما تضيعش في رحلة على `Date` واللي بيخلي `ready_until = expires_at` يفضل
+ * صحيح بالظبط.
+ *
+ * @param expiresAt تاريخ انتهاء الأثر كما قرأته القاعدة
+ * @returns نفس النص من غير أي تعديل
  */
-export function pdfReadyUntil(expiresAt: Date | null): Date {
-  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) {
+export function pdfReadyUntil(expiresAt: string | null): string {
+  if (typeof expiresAt !== "string" || expiresAt.trim() === "") {
     throw new TypeError("pdf_ready_until_missing");
   }
   return expiresAt;

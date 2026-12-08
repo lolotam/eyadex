@@ -14,7 +14,7 @@ export const urls = () => ({
   owner: need("EYADEX_TEST_OWNER_URL"),
   app: need("EYADEX_TEST_APP_URL"),
 });
-const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
+export const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 export function owner(query: string): string {
   return execFileSync("psql", [urls().owner, "-v", "ON_ERROR_STOP=1", "-qAt", "-c", query], {
@@ -36,7 +36,7 @@ export function cancelSyntheticActiveJobs(): void {
       AND j.status IN ('queued','running','retry_wait')`);
 }
 
-function ownerJson<T>(query: string): T {
+export function ownerJson<T>(query: string): T {
   return JSON.parse(owner(`SELECT coalesce(json_agg(r), '[]') FROM (${query}) r`) || "[]") as T;
 }
 
