@@ -282,7 +282,7 @@
 
 ## Task 3 — the worker renderer port, adapter and failure translation
 
-- [ ] **Step 1: Write the failing specs.**
+- [x] **Step 1: Write the failing specs.**
   - `domain/pdf-artifact.spec.ts`: `pdf_render_failed` and `pdf_renderer_unavailable` map to
     `store_unavailable` with their own log codes, and every other cause keeps its mapping.
   - `domain/pdf-render-revision.spec.ts`: the parser accepts a canonical triple, refuses a malformed
@@ -294,8 +294,8 @@
   - `rendering/typst-pdf-model-renderer.spec.ts`: the adapter forwards `executionMs` to the runtime
     renderer, refuses `0` and `60_001` at construction, passes **no** logo callback, returns the bytes
     unchanged, and translates a rejection into the mapped cause.
-- [ ] **Step 2: Run and confirm the missing module failure.** `pnpm --filter @eyadex/worker test`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run and confirm the missing module failure.** `pnpm --filter @eyadex/worker test`.
+- [x] **Step 3: Implement.**
   - `ports/pdf-model-renderer.ts`:
 
     ```ts
@@ -313,7 +313,7 @@
     builds `new TypstInvoicePdfRenderer(paths, { executionMs })`; `render` calls it with no logo
     preparation and wraps every rejection in `pdfRenderFailure`. The adapter reads no environment
     variable; the paths and the bound are constructor arguments.
-- [ ] **Step 4: Re-run and commit.** `feat(worker): render an invoice model behind a worker port`.
+- [x] **Step 4: Re-run and commit.** `feat(worker): render an invoice model behind a worker port`.
 
 ## Task 4 — the worker image and its checks
 
@@ -437,6 +437,19 @@
 16. **The `kind='free'` line branch and a non-null `provider_id` are never exercised.** Every seeded line
     is `service` with `provider_id = NULL`. Both are trivial passthroughs, so a future slice may add them
     to the fixture rather than this one growing past the 300-line limit.
+17. **The model builder's terminal failures other than `pdf_model_invalid` are not classified.**
+    `invoicePdfModel` → `dateText` → `Intl.DateTimeFormat` throws `RangeError` for an invalid
+    `clinics.timezone`, and `.format(new Date(bad))` throws `RangeError: Invalid time value`. Both reach
+    `pdfRenderFailure`'s identity rethrow, so `pdfFailureFromError` maps them to a retryable
+    `store_unavailable` with `pdf_failure_unmapped` instead of the terminal `invalid_model`. Not
+    reachable today — nothing in the worker calls the builder, and the adapter receives an already-built
+    model. P4b-3 must wrap any builder throw at its call site in `PdfCauseError("pdf_invalid_model")`, or
+    a later slice must have `invoicePdfModel` convert its own `Intl`/`Date` failures.
+18. **Construction-time refusals escape the adapter untranslated.** `pdfRenderFailure` wraps `render`
+    only, so a relative path or an out-of-range bound throws a raw `PdfProcessError`. The plan requires
+    the refusal to be the runtime's own, so this is intended — but P4b-3 must construct the adapter once
+    at the composition root and fail fast at boot, never per job, or a permanent misconfiguration would
+    burn three attempts as `pdf_failure_unmapped`.
 
 ## Task 1 review outcomes
 
@@ -492,6 +505,31 @@ The Antigravity Carbon run answered `approve with non-blocking findings`; its fi
 | 12  | The no-lock holder locked only `invoices`, so a scoped `FOR SHARE OF c, b, p` or a line lock would not block | P2  | The holder now takes `FOR UPDATE` on `invoices`, `clinics`, `branches`, `patients` and `invoice_lines`.                                                                                                |
 | 13  | No case proved the snapshot is render-ready                                                                  | P2  | Case 1 passes the snapshot through `invoicePdfModel`.                                                                                                                                                  |
 | 14  | Raw UTF-8 in `psql` argv is unsafe on this host                                                              | P2  | Not applied: the orchestrator measured it — 13 characters, `length()` 13 in PostgreSQL, byte-identical through `execFileSync` argv — and the seeded Arabic now round-trips through the real read path. |
+
+## Task 3 review outcomes
+
+Two independent reviews of the implemented Task 3 ran; both answered
+`approve with non-blocking findings`, with no P0 and no P1. Every finding is applied.
+
+| #   | Finding                                                                                                                       | Sev | Applied as                                                                                                   |
+| --- | ----------------------------------------------------------------------------------------------------------------------------- | --- | ------------------------------------------------------------------------------------------------------------ |
+| 1   | The construction-refusal assertion accepted any `PdfProcessError`, so it could not tell a refused bound from a refused path   | P2  | It now asserts the thrown error is a `PdfProcessError` with `code === "pdf_render_failed"`.                  |
+| 2   | `MALFORMED` exercised a leading zero only in the clinic position, so a numeric-coercion defect in positions 2 or 3 would pass | P2  | `typst:1:01:1` and `typst:1:1:01` were added.                                                                |
+| 3   | The matcher had no positive case at exactly 256 characters                                                                    | P2  | One case answers `true` at 256 and `false` at 257.                                                           |
+| 4   | `pdfRenderRevisionMatches` duplicated the parser's length bound and expression, so the two could drift                        | P2  | It now goes through `pdfRenderRevisions` inside a `try`/`catch`, so the bound and the expression exist once. |
+| 5   | The port did not say that a `pdf_renderer_unavailable` answer means the owner must rebuild the instance                       | P2  | The interface JSDoc says so.                                                                                 |
+| 6   | `toEqual` could not distinguish `{ executionMs }` from `{ executionMs, queueMs: undefined }`                                  | P2  | Both assertions use `toStrictEqual`.                                                                         |
+| 7   | The `MAPPINGS` comment claimed the log code is where the difference survives, while nothing emits it yet                      | P2  | The comment now says "once P4b-3 emits them".                                                                |
+| 8   | The model builder's other terminal failures are unclassified, and construction refusals escape the adapter untranslated       | P2  | Recorded as open items 17 and 18.                                                                            |
+
+The Antigravity Carbon run answered `approve with non-blocking findings`; its findings are applied too.
+
+| #   | Finding                                                                                                                                                                       | Sev | Applied as                                                                                                                                                          |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 9   | The adapter spec's subclass recorded `limits` but not `paths`, so a rewritten path would pass; there was no relative-path case and no identity case for an unknown error      | P2  | The subclass records `paths`, a case asserts them, a relative path is refused with the fixed code, and an unknown error reaches the caller by identity.             |
+| 10  | The no-leak case's original carried a path and stderr but no document bytes or patient text, and it did not inspect `stack`                                                   | P2  | The case now uses a polluted `PdfProcessError` whose message carries a path, `%PDF-` bytes and patient text, and asserts none of them reaches `message` or `stack`. |
+| 11  | `MALFORMED` never exercised the branch or patient positions, a missing prefix or a forbidden prefix character, and no case proved a revision beyond `Number.MAX_SAFE_INTEGER` | P2  | The list gained `typst:1:0:1`, `typst:1:1:0`, `typst:1:1:1a`, `:1:1:1`, `typst/1:1:1:1` and `typst 1:1:1:1`, and a case pins `9007199254740993`.                    |
+| 12  | `PDF_FAILURE_LOG_CODES` had no test, and the `it.each` table was not pinned to `PDF_FAILURE_CAUSES`, so a new cause could skip its mapping                                    | P2  | The table moved into a constant and two cases pin it to the cause list and the log-code list.                                                                       |
 
 ## Plan review outcomes
 
