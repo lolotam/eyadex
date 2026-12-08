@@ -43,6 +43,7 @@
 > - **V1.7 (2026-10-18)** — §2.1 step 3: every slice is tried on staging against the real API before
 >   it merges; the mock adapter stays (owner decision, EY-1.3 item 5). Steps are in the loop skill.
 > - **V1.9 (2026-11-19)** — §2.2 adds the delivery tiers (Light/Medium/Heavy, owner rule PP-195).
+> - **V1.10 (2026-12-08)** — §4: plan files (`docs/superpowers/plans/**`, `.lovable/plan/**`) are exempt from the 300-line cap (owner decision).
 
 ## 0.1 Talking to the owner (binding, owner rule 2026-10-13)
 
@@ -171,6 +172,7 @@ Banned folder names anywhere: `utils/` · `helpers/` · `common/` · `misc/` · 
 ## 4. File & function size
 
 - Max **300 lines per file**, one React component per file.
+- Plan files are exempt (owner decision 2026-12-08): `docs/superpowers/plans/**` and `.lovable/plan/**` may be longer, because a plan split to fit the cap loses the order its steps are written in. Code, tests, SQL and specs are not exempt.
 - If a file would exceed the limit, split by responsibility, never by arbitrary line count.
 
 ### 4.1 Comments

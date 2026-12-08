@@ -110,7 +110,7 @@ in sync. Every report ends with exactly these headings: «المطلوب منك�
 ## 6. What the tiers never change
 
 - Every other rule in `CLAUDE.md` and `CLAUDE.architecture.md` stays in force: forced RLS with its
-  negative isolation test, one slice per PR, the merge commit, the 300-line limit, the security
-  rules and the testing matrix.
+  negative isolation test, one slice per PR, the merge commit, the 300-line limit (plan files
+  excepted, `CLAUDE.md` §4), the security rules and the testing matrix.
 - The owner keeps production, the server, secrets and every HOLD. No tier automates them.
 - The tier is decided in the owner's card, never guessed. A missing answer blocks the start.
