@@ -12,13 +12,13 @@
 
 ## Owner decisions applied
 
-| Decision | Choice |
-| --- | --- |
-| Where rendering runs | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (slice P4b-3) |
-| Slice size | Three slices: P4b-1 storage + publication, P4b-2 renderer + worker image, P4b-3 poller + sweeper + wiring |
-| `pdf_busy` persistence | Mapped to `store_unavailable`; **no new migration** |
-| Download behaviour | Asynchronous with a new `pdf_pending` contract code (slice P5, not in this plan) |
-| Release | HOLD stays; no staging migration without an owner-approved staging plan (ADR-0021) |
+| Decision               | Choice                                                                                                    |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| Where rendering runs   | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (slice P4b-3)                        |
+| Slice size             | Three slices: P4b-1 storage + publication, P4b-2 renderer + worker image, P4b-3 poller + sweeper + wiring |
+| `pdf_busy` persistence | Mapped to `store_unavailable`; **no new migration**                                                       |
+| Download behaviour     | Asynchronous with a new `pdf_pending` contract code (slice P5, not in this plan)                          |
+| Release                | HOLD stays; no staging migration without an owner-approved staging plan (ADR-0021)                        |
 
 ## Global constraints
 
@@ -31,12 +31,12 @@
 
 ## Slice map
 
-| Slice | Scope | Status |
-| --- | --- | --- |
-| **P4b-1** | Upload allocation, sealed PUT to a private PDF bucket, publication to `ready`, failure-code mapping | This plan, detailed below |
-| P4b-2 | Worker-side renderer over `@eyadex/invoice-pdf/runtime`, worker image toolchain, fonts, assets, `pdf-limit-launcher` entrypoint, RLS render-input readers | Outlined only |
-| P4b-3 | Per-clinic poller (claim → render → store → publish → heartbeat), platform-pool clinic sweeper, `INVOICE_PDFS_ENABLED` config, `main.ts` wiring, `cleanup_due_at` and orphan-upload sweep | Outlined only |
-| P5 | Artifact read + currentness re-check, permissioned download, `pdf_pending`, web states | Separate plan |
+| Slice     | Scope                                                                                                                                                                                     | Status                    |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| **P4b-1** | Upload allocation, sealed PUT to a private PDF bucket, publication to `ready`, failure-code mapping                                                                                       | This plan, detailed below |
+| P4b-2     | Worker-side renderer over `@eyadex/invoice-pdf/runtime`, worker image toolchain, fonts, assets, `pdf-limit-launcher` entrypoint, RLS render-input readers                                 | Outlined only             |
+| P4b-3     | Per-clinic poller (claim → render → store → publish → heartbeat), platform-pool clinic sweeper, `INVOICE_PDFS_ENABLED` config, `main.ts` wiring, `cleanup_due_at` and orphan-upload sweep | Outlined only             |
+| P5        | Artifact read + currentness re-check, permissioned download, `pdf_pending`, web states                                                                                                    | Separate plan             |
 
 ---
 
@@ -52,7 +52,7 @@
 - `persistence/pg-pdf-publish.ts`: artifact insert plus the fenced `running → ready` flip.
 - `persistence/pg-pdf-artifact-ledger.ts`: dependency-injected facade only.
 - `shared/blob/s3-pdf-blobs.ts`: S3 client with the key policy and the never-versioned bucket check.
-- `__tests__/pdf-job-fixtures.ts` *(modified)*: seed upload/artifact rows and **release the global admission capacity**.
+- `__tests__/pdf-job-fixtures.ts` _(modified)_: seed upload/artifact rows and **release the global admission capacity**.
 - `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`.
 
 ### Task 1: Pure rules
@@ -65,36 +65,41 @@
 
   Failure mapping (no new code, no migration):
 
-  | Cause | `PdfFailureCode` | Why |
-  | --- | --- | --- |
-  | `pdf_busy` (render queue full) | `store_unavailable` | transient, bounded 30/120 s retry |
-  | store PUT/HEAD/DELETE unreachable or 5xx | `store_unavailable` | transient |
-  | database error | `db_unavailable` | transient |
-  | lease lost, or an abort caused by the lease or deadline | `lease_expired` | transient |
-  | invalid model or render validation refusal | `invalid_model` | terminal |
-  | rendered output above 5 MiB | `size_limit` | terminal |
-  | an explicit cancellation | `cancelled` | terminal, distinct |
+  | Cause                                                   | `PdfFailureCode`    | Why                               |
+  | ------------------------------------------------------- | ------------------- | --------------------------------- |
+  | `pdf_busy` (render queue full)                          | `store_unavailable` | transient, bounded 30/120 s retry |
+  | store PUT/HEAD/DELETE unreachable or 5xx                | `store_unavailable` | transient                         |
+  | database error                                          | `db_unavailable`    | transient                         |
+  | lease lost, or an abort caused by the lease or deadline | `lease_expired`     | transient                         |
+  | invalid model or render validation refusal              | `invalid_model`     | terminal                          |
+  | rendered output above 5 MiB                             | `size_limit`        | terminal                          |
+  | an explicit cancellation                                | `cancelled`         | terminal, distinct                |
 
   Two constraints the mapping must respect, because no migration may widen `error_code`:
 
   - An abort is **not** automatically a cancellation. An abort raised by the lease or the deadline maps
     to `lease_expired`; only an explicit cancellation maps to `cancelled`. Getting this wrong turns a
     transient condition into a terminal one and loses the job.
-  - A permanent store failure (4xx other than 404/409/412, or a `ConfigurationError`) has **no terminal
+  - A permanent store failure (4xx other than 408/409/412/429, or a `ConfigurationError`) has **no terminal
     code available**. It maps to `store_unavailable`, burns the three attempts and then fails. The
     adapter must therefore log the real cause with a stable code (`pdf_store_rejected`,
-    `pdf_store_misconfigured`) so a misconfiguration is visible instead of looking like flakiness.
+    `pdf_store_misconfigured`) so a misconfiguration is visible instead of looking like flakiness. The
+    classified error keeps the original as its `cause`, and a raw `ConfigurationError` from the boot-time
+    bucket check is classified by name, so the real status, network code or variable names survive into
+    the log. A `PUT` that answers 404 is a missing bucket or a wrong endpoint path and is therefore
+    permanent; `delete` and `exists` answer 404 before any classification.
   - An unmapped error maps to `store_unavailable` **and** logs `pdf_failure_unmapped` with the original
     error, so a defect in the adapter cannot hide behind three retries.
 
   `pdfArtifactByteLength` records the **plaintext** length (`SealedFile.plainLength`), not `storedLength`: `invoice_pdf_artifacts.byte_length` is checked against 1..5 242 880, which mirrors the renderer's 5 MiB output cap, and sealed ciphertext is always larger.
+
 - [ ] **Step 4: Re-run and commit.** `test(pdf): define artifact storage and publication rules`.
 
 ### Task 2: Private PDF object store
 
 **Files:** create the port, `s3-pdf-blobs.ts` and its spec.
 
-- [ ] **Step 1: Write the failing spec.** Key policy accepts only `^clinic/[0-9a-f-]{36}/invoice-pdfs/[0-9a-f-]{36}/[0-9a-f-]{36}$`; a 404 on `delete` is success; an unreachable store raises `pdf_store_unavailable`; `verifyBucket` on a versioned bucket raises `ConfigurationError` naming `INVOICE_PDF_BLOB_S3_BUCKET`; `put` sends `ContentLength = file.storedLength`, `ContentType = application/octet-stream` and `Tagging = eyadex-kind=invoice-pdf`.
+- [ ] **Step 1: Write the failing spec.** Key policy accepts only `^clinic/<uuid>/invoice-pdfs/<uuid>/<uuid>$` with each segment a canonical lowercase `8-4-4-4-12` UUID, defined once in `domain/pdf-artifact.ts` (`isPdfStorageKey`) and reused by the adapter; a 404 on `delete` is success; an unreachable store raises `pdf_store_unavailable`; `verifyBucket` on a versioned bucket raises `ConfigurationError` naming `INVOICE_PDF_BLOB_S3_BUCKET`; `put` sends `ContentLength = file.storedLength`, `ContentType = application/octet-stream` and `Tagging = eyadex-kind=invoice-pdf`.
 - [ ] **Step 2: Run and confirm the missing module failure.**
 - [ ] **Step 3: Implement** by mirroring `shared/blob/s3-export-blobs.ts` (path-style, explicit credentials, `requestChecksumCalculation: "WHEN_REQUIRED"`, 30 s control calls, 300 s PUT) with the `invoice-pdfs` policy. The adapter takes its options as constructor arguments and reads no environment variable; the env gate belongs to P4b-3.
 - [ ] **Step 4: Re-run and commit.** `feat(worker): add the private PDF object store`.
@@ -117,6 +122,7 @@
     `attempt`/`fence` answers `own_success` and writes nothing; from `unknown` it answers `lost_lease`;
   - a stale fence answers `lost_lease` and changes nothing;
   - a cross-clinic call sees nothing and writes nothing.
+
 - [ ] **Step 2: Run and confirm the missing implementation.** `pnpm --filter @eyadex/worker test:db -- src/invoice-pdfs/__tests__/pdf-job-upload.db.spec.ts`.
 - [ ] **Step 3: Implement.** Allocation is an `INSERT … SELECT` from the locked job row so the database clock owns every deadline:
 
@@ -152,14 +158,15 @@
   `invoice_pdf_upload_attempts`, so `upload_deadline_at` can never be refreshed. Allocation therefore
   first reads the row for `(clinic_id, job_id, attempt)` and answers from its state, with no insert:
 
-  | Existing row for this attempt | Answer | Caller behaviour |
-  | --- | --- | --- |
-  | none | insert, then `applied` | upload |
-  | `allocated`, deadline in the future | `own_success` | reuse the same key and deadline |
-  | `uploaded` or `published` | `own_success` | the attempt already progressed — never upload again |
-  | `allocated` with a passed deadline, `unknown`, `deleting`, `deleted` | `lost_lease` | record a failure and wait for a new attempt |
+  | Existing row for this attempt                                        | Answer                 | Caller behaviour                                    |
+  | -------------------------------------------------------------------- | ---------------------- | --------------------------------------------------- |
+  | none                                                                 | insert, then `applied` | upload                                              |
+  | `allocated`, deadline in the future                                  | `own_success`          | reuse the same key and deadline                     |
+  | `uploaded` or `published`                                            | `own_success`          | the attempt already progressed — never upload again |
+  | `allocated` with a passed deadline, `unknown`, `deleting`, `deleted` | `lost_lease`           | record a failure and wait for a new attempt         |
 
   P4b-1 never resurrects an attempt and never re-arms a deadline.
+
 - [ ] **Step 4: Re-run and commit.** `feat(worker): allocate and advance PDF upload attempts`.
 
 ### Task 4: Publication
@@ -180,6 +187,7 @@
   - a published job holds no global capacity: fill the admission cap, publish one job, then admit one
     more. `eyadex_app` cannot read `invoice_pdf_capacity`, so the proof is indirect or uses the owner
     role for inspection only.
+
 - [ ] **Step 2: Run and confirm the missing implementation.**
 - [ ] **Step 3: Implement** as one transaction, in this order:
 
@@ -199,6 +207,7 @@
   The artifact triggers fire in name order — `invoice_pdf_artifact_clock`, then
   `invoice_pdf_artifact_lifecycle`, then `invoice_pdf_artifact_upload_guard` — and the last one stamps
   `published_at` and `expires_at` itself, so the values supplied in step 3 only satisfy `NOT NULL`.
+
 - [ ] **Step 4: Re-run and commit.** `feat(worker): publish a ready PDF artifact`.
 
 ### Task 5: Documentation and full verification
@@ -230,21 +239,64 @@ An independent read-only critique of this plan was started before implementation
 mid-report; the findings it had already reached were recovered from the run log and applied below.
 Every finding was re-checked against `0077`/`0078` and the existing P4a code before being accepted.
 
-| #   | Finding                                                                                                     | Sev | Verdict | Reason                                                                                                                                                     |
-| --- | ----------------------------------------------------------------------------------------------------------- | --- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | The upload guard can raise `pdf_upload_fence` after the statement's own clock check, and `(clinic_id, job_id, attempt)` raises `23505` on a repeat | P1  | accept  | A miss is not only a zero-row result; both now roll back and reread.                                                                                        |
-| 2   | `upload_deadline_at` is not in `eyadex_app`'s UPDATE grant, so an attempt can never be re-armed            | P1  | accept  | Allocation is now re-entrant within a live window, and an expired or `unknown` attempt must go through a new attempt.                                        |
-| 3   | `markUploaded` "refuses from `uploaded`" contradicts answering `own_success` for the same state            | P1  | accept  | The idempotent repeat now answers `own_success`; only `unknown` or a stale fence answers `lost_lease`.                                                      |
-| 4   | An abort is not automatically a cancellation; a lease abort must stay transient                            | P1  | accept  | Lease/deadline abort maps to `lease_expired`; only an explicit cancellation maps to `cancelled`.                                                            |
-| 5   | A permanent store failure has no terminal code without a migration                                          | P2  | accept  | Stated in Task 1 with the required log codes, so a misconfiguration is visible instead of looking like flakiness.                                            |
-| 6   | An unmapped error hides a defect behind three retries                                                      | P2  | accept  | `pdf_failure_unmapped` is logged with the original error.                                                                                                   |
-| 7   | Publication needs no capacity bookkeeping, and the trigger serializes publications globally                 | P2  | accept  | Documented in Task 4; the ledger already accepts that cost.                                                                                                 |
-| 8   | Nothing owns `ready → expired` for the job or the artifact                                                 | P1  | accept  | Added as open item 5 and assigned to the P4b-3 sweeper.                                                                                                     |
-| 9   | Test gaps: artifact cross-clinic read, attempt mismatch, capacity leak, repeat publication                 | P1  | accept  | All four are now required in Tasks 3 and 4.                                                                                                                 |
-| 10  | The five-step publication order and the artifact trigger order are safe as written                          | —   | confirmed | Traced against every guard, CHECK and trigger in `0077`/`0078`; no change needed.                                                                          |
-| 11  | The re-entrancy rule is silent about `uploaded` and `published`, so a repeat allocation would answer `lost_lease` for our own success | P1  | accept  | Task 3 now answers from a state table covering every upload state.                                                                                    |
-| 12  | `23505` can come from `(clinic_id, job_id, id)` or `(clinic_id, storage_key)`, not only `(clinic_id, job_id, attempt)` | P2  | accept  | Any unique violation on the table is treated as a miss and decided by the reread.                                                                    |
+| #   | Finding                                                                                                                                            | Sev | Verdict   | Reason                                                                                                                |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --- | --------- | --------------------------------------------------------------------------------------------------------------------- |
+| 1   | The upload guard can raise `pdf_upload_fence` after the statement's own clock check, and `(clinic_id, job_id, attempt)` raises `23505` on a repeat | P1  | accept    | A miss is not only a zero-row result; both now roll back and reread.                                                  |
+| 2   | `upload_deadline_at` is not in `eyadex_app`'s UPDATE grant, so an attempt can never be re-armed                                                    | P1  | accept    | Allocation is now re-entrant within a live window, and an expired or `unknown` attempt must go through a new attempt. |
+| 3   | `markUploaded` "refuses from `uploaded`" contradicts answering `own_success` for the same state                                                    | P1  | accept    | The idempotent repeat now answers `own_success`; only `unknown` or a stale fence answers `lost_lease`.                |
+| 4   | An abort is not automatically a cancellation; a lease abort must stay transient                                                                    | P1  | accept    | Lease/deadline abort maps to `lease_expired`; only an explicit cancellation maps to `cancelled`.                      |
+| 5   | A permanent store failure has no terminal code without a migration                                                                                 | P2  | accept    | Stated in Task 1 with the required log codes, so a misconfiguration is visible instead of looking like flakiness.     |
+| 6   | An unmapped error hides a defect behind three retries                                                                                              | P2  | accept    | `pdf_failure_unmapped` is logged with the original error.                                                             |
+| 7   | Publication needs no capacity bookkeeping, and the trigger serializes publications globally                                                        | P2  | accept    | Documented in Task 4; the ledger already accepts that cost.                                                           |
+| 8   | Nothing owns `ready → expired` for the job or the artifact                                                                                         | P1  | accept    | Added as open item 5 and assigned to the P4b-3 sweeper.                                                               |
+| 9   | Test gaps: artifact cross-clinic read, attempt mismatch, capacity leak, repeat publication                                                         | P1  | accept    | All four are now required in Tasks 3 and 4.                                                                           |
+| 10  | The five-step publication order and the artifact trigger order are safe as written                                                                 | —   | confirmed | Traced against every guard, CHECK and trigger in `0077`/`0078`; no change needed.                                     |
+| 11  | The re-entrancy rule is silent about `uploaded` and `published`, so a repeat allocation would answer `lost_lease` for our own success              | P1  | accept    | Task 3 now answers from a state table covering every upload state.                                                    |
+| 12  | `23505` can come from `(clinic_id, job_id, id)` or `(clinic_id, storage_key)`, not only `(clinic_id, job_id, attempt)`                             | P2  | accept    | Any unique violation on the table is treated as a miss and decided by the reread.                                     |
 
 A second, focused critique of the amendments was also started. Its stream ended the same way, with no
 `result.json`; the two findings it had reached before that point are rows 11 and 12. Both critique
 runs were recovered from their event logs rather than from a report.
+
+## Phase 1 review outcomes (Tasks 1 and 2)
+
+Two independent reviews of the Task 1 and Task 2 code (a read-only Antigravity Carbon run and an
+independent MiniMax M4 verifier) both answered `changes required`. Everything they raised was applied
+before the gates were re-run:
+
+| #   | Finding                                                                                               | Sev | Verdict | Applied as                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------------- | --- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 13  | `PdfCauseError` dropped the caught error, so the log lost the real status, network code and variables | P1  | accept  | The class takes `ErrorOptions`, the adapter passes `{ cause: error }`, and `pdfFailureFromError` answers `original: error.cause ?? error`.                           |
+| 14  | `pdf_store_misconfigured` was unreachable: no store call throws `ConfigurationError`                  | P1  | accept  | `pdfFailureFromError` classifies a raw `ConfigurationError` by name, with a spec.                                                                                    |
+| 15  | `404` in the transient set hid a permanent `PUT 404`, while `408` and `429` were treated as permanent | P1  | accept  | The set is `408/409/412/429`; a `PUT` 404 is `pdf_store_rejected`; both directions have specs.                                                                       |
+| 16  | The key policy existed twice and `[0-9a-f-]{36}` accepted non-UUID segments                           | P1  | accept  | One canonical-UUID policy in `domain/pdf-artifact.ts`; the adapter calls it and `pdfStorageKey` validates before returning.                                          |
+| 17  | No test covered an aborted `put`, the `ContentType`, or the error class and cause                     | P1  | accept  | Pre-aborted and mid-request abort specs assert the caller's reason survives; `put` asserts the octet-stream type; errors assert class, cause and preserved original. |
+| 18  | The specs sampled the transition tables and hand-copied the cause list                                | P2  | accept  | Whole-table assertions and an iteration over `PDF_FAILURE_CAUSES`.                                                                                                   |
+| 19  | `pdfFailureMapping` could answer `undefined` for an untyped cause                                     | P2  | accept  | `Object.hasOwn` guard throwing `TypeError("pdf_failure_cause_unknown")`, mirroring `pdfFailureOutcome`.                                                              |
+| 20  | Two JSDoc blocks overstated what the transition check guarantees                                      | P2  | accept  | Both functions state that the database guards still apply, and the artifact table states the retirement order.                                                       |
+
+### Open items this phase adds for later slices
+
+6. **The abort reason contract belongs to P4b-3.** The adapter only preserves `signal.reason`; P4b-3
+   must abort with `new PdfCauseError("pdf_lease_aborted")` or `new PdfCauseError("pdf_cancelled")`.
+   A bare `controller.abort()` yields an `AbortError` that maps to `pdf_failure_unmapped`, which is
+   safe but is logged as an adapter defect.
+7. **`pdf_failure_unmapped` is not always a defect.** A key that fails the policy throws
+   `invalid_pdf_key`, which has no terminal code without a migration, so P4b-3 must not treat every
+   unmapped failure as a bug to retry.
+8. **`INVOICE_PDF_BLOB_S3_BUCKET` needs a config schema entry in P4b-3**, the way
+   `finance-exports/export-runtime-config.ts` resolves its own bucket name; otherwise the
+   `ConfigurationError` points the operator at a variable that does not exist.
+9. **Worker log events must be allowlisted in P4b-3.** `@eyadex/observability` replaces any worker log
+   message that is not in `apps/worker/src/shared/log-events.ts` with `log message withheld`, so the
+   events that carry `pdf_store_rejected`, `pdf_store_misconfigured`, `pdf_failure_unmapped` and the
+   preserved error have to be added there.
+10. **The renderer's error contract cannot express `size_limit` yet (P4b-2).**
+    `packages/invoice-pdf/src/runtime/pdf-process.ts` raises `pdf_render_failed` for an output above
+    5 MiB, a timeout and any non-zero exit alike, and caps `executionMs` at 5000 while ADR-0038 states
+    a 60-second worker execution bound. P4b-2 must either distinguish the size overflow and the
+    invalid model in the runtime or map them in the worker, and must reconcile the execution bound
+    with ADR-0038 before the poller relies on it.
+11. **`delete` and `exists` take no `AbortSignal`** (the port shape this plan specifies), so a 30 s
+    control call cannot be cancelled by a lease deadline. Harmless while every write is fenced in the
+    database; worth knowing before the P4b-3 sweeper is designed.
