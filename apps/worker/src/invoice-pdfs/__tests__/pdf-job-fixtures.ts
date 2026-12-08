@@ -14,7 +14,7 @@ export const urls = () => ({
   owner: need("EYADEX_TEST_OWNER_URL"),
   app: need("EYADEX_TEST_APP_URL"),
 });
-const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
+export const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 export function owner(query: string): string {
   return execFileSync("psql", [urls().owner, "-v", "ON_ERROR_STOP=1", "-qAt", "-c", query], {
@@ -36,7 +36,7 @@ export function cancelSyntheticActiveJobs(): void {
       AND j.status IN ('queued','running','retry_wait')`);
 }
 
-function ownerJson<T>(query: string): T {
+export function ownerJson<T>(query: string): T {
   return JSON.parse(owner(`SELECT coalesce(json_agg(r), '[]') FROM (${query}) r`) || "[]") as T;
 }
 
@@ -182,6 +182,62 @@ export function readJob(clinicId: string, jobId: string): JobRow {
 
 export function secondsFromDbNow(iso: string): number {
   return Number(owner(`SELECT extract(epoch FROM (${q(iso)}::timestamptz-clock_timestamp()))`));
+}
+
+export interface UploadRow {
+  readonly id: string;
+  readonly job_id: string;
+  readonly attempt: number;
+  readonly fence: string;
+  readonly state: string;
+  readonly storage_key: string;
+  readonly upload_deadline_at: string;
+  readonly writer_stopped_at: string | null;
+  readonly cleanup_due_at: string | null;
+  readonly deleted_at: string | null;
+  readonly terminal_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+/**
+ * يزرع صف محاولة رفع كـ `allocated` ثم يوصله للحالة والموعد المطلوبين.
+ *
+ * الحارس `invoice_pdf_upload_guard` بيرفض أي صف مينفعش يتكتب من `eyadex_app` — حالة غير
+ * `allocated` أو سياج مش مطابق للمهمة أو موعد فاتح — فالإدراج بيتم بالحارس متوقف، والتحديث اللي
+ * بعده هو اللي بيكتب الحالة النهائية، عشان `deleted_at` و`terminal_at` يتحسبوا من ساعة القاعدة.
+ */
+export function seedUploadRow(
+  clinicId: string,
+  jobId: string,
+  options: { attempt?: number; fence?: number; state?: string; deadlineInSeconds?: number } = {},
+): string {
+  const uploadId = randomUUID();
+  const attempt = options.attempt ?? 1;
+  const fence = options.fence ?? attempt;
+  const state = options.state ?? "allocated";
+  const deadline = options.deadlineInSeconds ?? 30;
+  owner(`BEGIN;
+    ALTER TABLE invoice_pdf_upload_attempts DISABLE TRIGGER invoice_pdf_upload_guard;
+    INSERT INTO invoice_pdf_upload_attempts (clinic_id,id,job_id,attempt,fence,state,storage_key,
+      upload_deadline_at,created_at,updated_at)
+    VALUES (${q(clinicId)},${q(uploadId)},${q(jobId)},${attempt},${fence},'allocated',
+      'clinic/'||${q(clinicId)}::uuid::text||'/invoice-pdfs/'||${q(jobId)}::uuid::text||'/'||${q(uploadId)}::uuid::text,
+      clock_timestamp()+interval '30 seconds',clock_timestamp(),clock_timestamp());
+    ALTER TABLE invoice_pdf_upload_attempts ENABLE TRIGGER invoice_pdf_upload_guard;
+    UPDATE invoice_pdf_upload_attempts SET state=${q(state)},
+      upload_deadline_at=clock_timestamp()+(${deadline}*interval '1 second'),
+      writer_stopped_at=CASE WHEN ${q(state)} IN ('deleting','deleted') THEN clock_timestamp() END
+    WHERE clinic_id=${q(clinicId)} AND id=${q(uploadId)};
+    COMMIT`);
+  return uploadId;
+}
+
+export function readUploadRows(clinicId: string, jobId: string): UploadRow[] {
+  return ownerJson<UploadRow[]>(`SELECT id::text,job_id::text,attempt,fence::text,state,storage_key,
+    upload_deadline_at::text,writer_stopped_at::text,cleanup_due_at::text,deleted_at::text,terminal_at::text,
+    created_at::text,updated_at::text FROM invoice_pdf_upload_attempts
+    WHERE clinic_id=${q(clinicId)} AND job_id=${q(jobId)} ORDER BY attempt,id`);
 }
 
 export interface LockHold {
