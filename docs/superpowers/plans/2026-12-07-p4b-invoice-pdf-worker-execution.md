@@ -52,8 +52,8 @@
 - `persistence/pg-pdf-publish.ts`: artifact insert plus the fenced `running → ready` flip.
 - `persistence/pg-pdf-artifact-ledger.ts`: dependency-injected facade only.
 - `shared/blob/s3-pdf-blobs.ts`: S3 client with the key policy and the never-versioned bucket check.
-- `__tests__/pdf-job-fixtures.ts` _(modified)_: seed upload/artifact rows and **release the global admission capacity**.
-- `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-upload-writes.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`, plus `__tests__/pdf-job-upload-support.ts` (the harness both upload suites share) and `__tests__/pdf-job-write-blocks.ts` _(modified)_ (the deadline-closing trigger).
+- `__tests__/pdf-job-fixtures.ts` _(modified)_: seed the upload rows and **release the global admission capacity**; Task 4 only exported its quoting helpers, and artifact seeding lives in `__tests__/pdf-job-artifact-fixtures.ts`.
+- `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-upload-writes.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `__tests__/pdf-job-publish-guards.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`, plus `__tests__/pdf-job-upload-support.ts` (the harness the upload and publication suites share), `__tests__/pdf-job-artifact-fixtures.ts` (artifact seeding and reads) and `__tests__/pdf-job-write-blocks.ts` (the deadline-closing trigger).
 
 ### Task 1: Pure rules
 
@@ -176,7 +176,7 @@
 
 ### Task 4: Publication
 
-**Files:** create `pg-pdf-publish.ts`, write `pdf-job-publish.db.spec.ts`, and extend **both** the port and the facade with `publish`.
+**Files:** create `pg-pdf-publish.ts`, write `pdf-job-publish.db.spec.ts`, `pdf-job-publish-guards.db.spec.ts` and `pdf-job-artifact-fixtures.ts`, and extend **both** the port and the facade with `publish`.
 
 - [ ] **Step 1: Write failing DB tests** as `eyadex_app`:
 
@@ -212,6 +212,10 @@
   The artifact triggers fire in name order — `invoice_pdf_artifact_clock`, then
   `invoice_pdf_artifact_lifecycle`, then `invoice_pdf_artifact_upload_guard` — and the last one stamps
   `published_at` and `expires_at` itself, so the values supplied in step 3 only satisfy `NOT NULL`.
+
+  > Implemented with two amendments recorded in **Task 4 review outcomes**: step 1 rechecks liveness
+  > after acquiring the lock and step 5 keeps both clock predicates, and step 3 returns
+  > `expires_at::text` so the mirror stays exact.
 
 - [ ] **Step 4: Re-run and commit.** `feat(worker): publish a ready PDF artifact`.
 
@@ -346,3 +350,56 @@ gates were re-run:
     re-check the job's own attempt and fence; a stale worker may advance its own dead attempt's row and
     is then refused at publication. This is the plan's boundary, recorded here so P4b-3 does not assume
     the job fence is enforced twice.
+
+## Task 4 review outcomes
+
+Two independent reviews of the Task 4 code ran (a read-only Antigravity Carbon run and an independent
+MiniMax M4 verifier). The Carbon run answered `changes required`; the verifier answered `approve with
+non-blocking findings`. Everything raised was applied, and a second Carbon round answered `approve with
+non-blocking findings`; its single finding was applied too.
+
+| #   | Finding                                                                                                                                                                                                                                                                                               | Sev | Verdict | Applied as                                                                                                                                                                                                                                                                                                                                       |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 28  | `lockRunningJob` checked the lease and the deadline inside `SELECT … FOR UPDATE` and never re-checked the clock after acquiring the lock, and `markJobReady` omitted both predicates, so a transaction that waited on a row lock could publish after the lease and the execution deadline had expired | P1  | accept  | The job row is locked by `(clinic_id, id, attempt, fence)`, then a post-lock statement re-reads `(status='running' AND lease_until>clock_timestamp() AND deadline_at>clock_timestamp())`, mirroring `lockLiveRow` in `pg-pdf-fence.ts`; `markJobReady` repeats both predicates. New test: `rechecks an expired lease after a blocking row lock`. |
+| 29  | The reread never compared `cipher_key_version` or `byte_length`, so a repeat with another payload answered `own_success`                                                                                                                                                                              | P1  | accept  | Both columns are compared against this call's payload; new test `refuses a repeat that names another upload or carries another payload`.                                                                                                                                                                                                         |
+| 30  | No test proved the `state='uploaded'` predicate or the `u.id` narrowing in the reread: deleting either passed all eight tests                                                                                                                                                                         | P1  | accept  | `refuses an %s upload row that never reached uploaded` for `allocated` and `unknown`, plus the other-upload case in the repeat test.                                                                                                                                                                                                             |
+| 31  | The bound test only checked `plainLength: 0`, never the 5 MiB edge, and did not assert the job row unchanged                                                                                                                                                                                          | P2  | accept  | The test loops `[0, PDF_ARTIFACT_MAX_PLAIN_BYTES + 1]` asserting `RangeError` with artifacts empty and the upload and job rows unchanged, then publishes the ceiling and asserts `byte_length`.                                                                                                                                                  |
+| 32  | `publishPdfArtifact` took five positional parameters and `insertReadyArtifact` six, with adjacent same-typed pairs                                                                                                                                                                                    | P2  | accept  | `PdfPublishRequest` and `PdfArtifactPayload`; every function takes at most three.                                                                                                                                                                                                                                                                |
+| 33  | `pdfReadyUntil(Date)` had no production caller, and calling it would truncate PostgreSQL microseconds                                                                                                                                                                                                 | P2  | accept  | It now takes and returns the timestamp text (`expires_at::text`), refuses `null`, `undefined` and blank, and `insertReadyArtifact` calls it; the domain spec was updated.                                                                                                                                                                        |
+| 34  | `q` and `ownerJson` were duplicated in the artifact fixture module                                                                                                                                                                                                                                    | P2  | accept  | Both are exported from `pdf-job-fixtures.ts` with no added lines and imported; the spec's `uuid()` helper escapes through `q`.                                                                                                                                                                                                                   |
+| 35  | The publication spec would exceed 300 lines                                                                                                                                                                                                                                                           | P2  | accept  | Split into `pdf-job-publish.db.spec.ts` (publication and refusals) and `pdf-job-publish-guards.db.spec.ts` (lock wait, upload-state guards, byte bounds, capacity).                                                                                                                                                                              |
+| 36  | The port did not say that `publish` may reject, or that `own_success` needs the same payload                                                                                                                                                                                                          | P2  | accept  | The `publish` JSDoc states the pre-transaction `RangeError` and the payload condition.                                                                                                                                                                                                                                                           |
+| 37  | `seedArtifactRow` declared an options parameter no caller used                                                                                                                                                                                                                                        | P2  | accept  | The parameter is gone and the values are inline.                                                                                                                                                                                                                                                                                                 |
+
+Mutation evidence for the three P1 rows, run against the test database and reverted: removing the
+post-lock check **and** the step-5 predicates makes the lock-wait test fail with `applied` instead of
+`lost_lease`; removing the post-lock check alone keeps it green, so the step-5 predicates catch the
+same case; removing `AND state='uploaded'` from both statements makes both upload-state tests fail;
+removing the payload predicates, and separately the `u.id` narrowing, each makes the repeat test fail
+with `own_success` instead of `lost_lease`.
+
+### Plan gaps this task exposes
+
+- **Task 4 Step 3 items 1 and 5 describe the pre-fix bug.** A `SELECT … FOR UPDATE` evaluates its
+  `WHERE` before the lock, and a lock holder that releases without modifying the tuple makes
+  PostgreSQL return the row without re-evaluating the predicate; `invoice_pdf_job_guard` does not
+  check the lease clock on `running → ready`. Any later task that copies this step must recheck after
+  locking and keep the clock predicates on the final write.
+- **Step 3 cannot produce an exact `ready_until` mirror from `RETURNING expires_at`.** A driver `Date`
+  truncates PostgreSQL microseconds, so `j.ready_until = a.expires_at` would fail; the adapter returns
+  `expires_at::text` and writes it back as `::timestamptz` inside the same transaction, and
+  `pdfReadyUntil` therefore operates on timestamp text rather than `Date`.
+- **The plan does not say whether the reread must compare the recorded payload.** Row 29 answers it: a
+  method that also writes data must compare what it would have written.
+- **The File map lagged the implementation**; rows 34 and 35 are reflected in it now.
+
+### Open items this task adds
+
+17. **The sealed object's `FieldRef` must not depend on the artifact id (P4b-3 and P5).**
+    `publishPdfArtifact` generates `artifactId` after the object has already been uploaded and does not
+    return it, so the worker sealer (P4b-3) and the API reader (P5) cannot use it as associated data.
+    They must agree on a deterministic reference derived from identifiers known before the upload —
+    `jobId` and `uploadId` — and the choice must be recorded before either slice is written.
+18. **`publish` may reject with `RangeError` before opening a transaction.** A plaintext length outside
+    1..5 242 880 is a programming error, not a lost lease; the P4b-3 caller must not map it to a failure
+    code.
