@@ -111,7 +111,12 @@
 - `docker/tests/pdf-toolchain.mjs` _(modified)_ — the sentinel and invalid-contract refusals of the
   production child.
 - `docker/tests/pdf-worker-toolchain.mjs` _(new)_ — the in-image check for the worker image.
-- `.github/workflows/ci.yml` _(modified)_ — `worker-image` gains the architecture rejection and the two in-image checks.
+- `docker/tests/pdf-image-checks.sh` _(new — added during Task 4, outside the plan's own file list)_ — the
+  host-side script both image jobs call: the arm64 rejection and the in-image run. It exists because the
+  plan's own 16 added lines would have put `ci.yml` at 316 lines, over the 300-line cap (`CLAUDE.md` §4);
+  with the script `ci.yml` is 296 lines. See "Task 4 review outcomes".
+- `.github/workflows/ci.yml` _(modified)_ — `api-image` and `worker-image` call that script instead of inline
+  shell, and `verify` runs the image-independent font helper.
 
 **Docs**
 
@@ -317,7 +322,7 @@
 
 ## Task 4 — the worker image and its checks
 
-- [ ] **Step 1: Write the failing image check.** `docker/tests/pdf-worker-toolchain.mjs`, mirroring
+- [x] **Step 1: Write the failing image check.** `docker/tests/pdf-worker-toolchain.mjs`, mirroring
       `docker/tests/pdf-toolchain.mjs`: non-root, no `/app/src`, no `build-native.sh`/`qpdf-memory.cc` in the
       image, `Max core file size 0 0 bytes`, the four licence files, the two Amiri hashes, pinned
       `typst 0.15.1` and `qpdf 12.3.2`, one synthetic render through `/app/assets/invoice-pdf/render.mjs`,
@@ -327,9 +332,15 @@
       `/check` directory never resolves `/app/node_modules`. Add one case that proves the child's deadline is
       total and not per stage: point `config.typst` at a wrapper that sleeps past the remaining budget and
       exits 0, and require the render to fail inside the bound.
-- [ ] **Step 2: Build and confirm the check fails on the current image.**
+      _As built (review outcome 2):_ the wrapper replaces **both** `config.typst` and `config.qpdf`, runs the
+      real binary and only then sleeps, and leaves a marker in `/dev/shm` when it outlives its sleep. Two
+      renders — one that must fail inside a 3000 ms bound and leave no second-stage marker, one that must
+      succeed inside a 15 000 ms bound and leave it — replace the wall clock as the discriminator. The check
+      also carries the three child refusals, a direct `qpdf-memory` oversize case, and the construction of
+      the deployed adapter.
+- [x] **Step 2: Build and confirm the check fails on the current image.**
       `docker build -f apps/worker/Dockerfile -t eyadex-worker:ci .` then run the check.
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - `apps/worker/Dockerfile`: a `pdf-tools` stage identical in recipe to the API's, and **all three**
     stages (`pdf-tools`, `build`, `runtime`) pinned to
     `node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f` — the API pins
@@ -340,12 +351,16 @@
     `ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/pdf-limit-launcher"]` with
     `CMD ["/usr/local/bin/node", "--conditions=eyadex-runtime", "dist/main.js"]` (an absolute node path:
     the launcher `execv`s its first argument and does not search `PATH`).
-  - `.github/workflows/ci.yml`: the `worker-image` job gains the arm64 rejection
+  - `.github/workflows/ci.yml`: as planned the `worker-image` job would have gained the arm64 rejection
     (`--target pdf-tools --build-arg TARGETARCH=arm64` must print
-    `invoice_pdf_unsupported_architecture`) and the two in-image runs
-    (`pdf-fonts.test.mjs` and `pdf-worker-toolchain.mjs`, both `--network none --read-only`, the second
-    with `--cap-drop ALL --security-opt no-new-privileges` and `--conditions=eyadex-runtime`).
-- [ ] **Step 4: Re-run and commit.** `feat(worker): package the PDF toolchain in the worker image`.
+    `invoice_pdf_unsupported_architecture`) and the two in-image runs (`pdf-fonts.test.mjs` and
+    `pdf-worker-toolchain.mjs`, both `--network none --read-only`, the second with
+    `--cap-drop ALL --security-opt no-new-privileges` and `--conditions=eyadex-runtime`). Implemented
+    instead as one host-side script both image jobs call (`docker/tests/pdf-image-checks.sh`), because the
+    planned inline shell put `ci.yml` over the 300-line cap; the font helper moved to `verify`, where it
+    needs no image. The review outcomes below record the anchored sentinel match and the added refusal
+    cases.
+- [x] **Step 4: Re-run and commit.** `feat(worker): package the PDF toolchain in the worker image`.
 
 ## Task 5 — records, full verification and the draft PR
 
@@ -450,6 +465,15 @@
     the refusal to be the runtime's own, so this is intended — but P4b-3 must construct the adapter once
     at the composition root and fail fast at boot, never per job, or a permanent misconfiguration would
     burn three attempts as `pdf_failure_unmapped`.
+19. **`apps/api/Dockerfile:8` still says "versions … are pinned".** The Task 4 review corrected the same
+    comment in the worker image (apk packages carry no versions; only the two downloaded tarballs are
+    checksum-pinned in `build-native.sh`). The API file belongs to P4b-1, so it is left for that slice's
+    follow-up PR.
+20. **This plan is over the 300-line cap in `CLAUDE.md` §4.** It was 304 lines at its first commit and
+    grew with the review-outcome tables. The orchestrator did not restructure it inside this slice —
+    the file is the slice's own record and was already over at HEAD. A follow-up must split it (the
+    review-outcome sections are the obvious candidate for a sibling file), or the owner must say whether
+    plan documents are exempt from §4.
 
 ## Task 1 review outcomes
 
@@ -530,6 +554,34 @@ The Antigravity Carbon run answered `approve with non-blocking findings`; its fi
 | 10  | The no-leak case's original carried a path and stderr but no document bytes or patient text, and it did not inspect `stack`                                                   | P2  | The case now uses a polluted `PdfProcessError` whose message carries a path, `%PDF-` bytes and patient text, and asserts none of them reaches `message` or `stack`. |
 | 11  | `MALFORMED` never exercised the branch or patient positions, a missing prefix or a forbidden prefix character, and no case proved a revision beyond `Number.MAX_SAFE_INTEGER` | P2  | The list gained `typst:1:0:1`, `typst:1:1:0`, `typst:1:1:1a`, `:1:1:1`, `typst/1:1:1:1` and `typst 1:1:1:1`, and a case pins `9007199254740993`.                    |
 | 12  | `PDF_FAILURE_LOG_CODES` had no test, and the `it.each` table was not pinned to `PDF_FAILURE_CAUSES`, so a new cause could skip its mapping                                    | P2  | The table moved into a constant and two cases pin it to the cause list and the log-code list.                                                                       |
+
+## Task 4 review outcomes
+
+Three review rounds ran over the implemented Task 4 (a read-only Antigravity Carbon run and an independent
+MiniMax M4 verifier run in each). Round 1 answered `request changes` with two P1s; rounds 2 and 3 found no
+P0 and no P1. Every finding is applied except the two marked "not applied".
+
+| #   | Finding                                                                                                                                                                     | Sev | Applied as                                                                                                                                                                       |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | The arm64 rejection could pass for the wrong reason: BuildKit echoes the guard's `RUN` command and the Dockerfile context lines, so an unanchored search finds the sentinel even when the guard passed | P1  | `grep -Eq '(^\|[[:space:]])invoice_pdf_unsupported_architecture$'` in `pdf-image-checks.sh`. Measured on real logs: arm64 7 loose / 2 anchored matches, amd64 2 loose / 0 anchored. |
+| 2   | The deadline case passed vacuously against a per-stage timeout and against a hardcoded 5 s bound that ignores `config.executionMs`                                           | P1  | The stand-in wraps **both** the typst and the qpdf-memory steps, runs the real binary and only then sleeps, and leaves a `/dev/shm` marker when it outlives its sleep. Two renders (3000 ms must fail with no second-stage marker, 15 000 ms must succeed and leave it) replace the wall clock. Two mutant images — `timeout: executionMs`, and `deadline = now + 5000` — both fail the marker assertion. |
+| 3   | `pdf-fonts.test.mjs` is a pure in-memory helper, so its run inside the image jobs proved nothing about the image                                                              | P2  | Removed from the script; `verify` runs `node --test docker/tests/pdf-fonts.test.mjs`. The in-image checks still assert embedded fonts on a real rendered PDF.                     |
+| 4   | The worker check omitted the sentinel and invalid-contract refusals the API check has                                                                                        | P2  | Three `refused(...)` cases: `outputBytes: 1024` → 21, the oversize bridge → 21, `executionMs: 0` → 4, each with empty stdout and stderr.                                          |
+| 5   | The "versions … are pinned" comment overstated the pinning (apk packages carry no versions)                                                                                  | P2  | Reworded in `apps/worker/Dockerfile`; the API's identical comment is open item 19.                                                                                              |
+| 6   | The file-map deviation was not recorded                                                                                                                                     | P2  | Recorded in the File map and in Task 4 Step 3, with the 316-line measurement that forced it.                                                                                    |
+| 7   | The "no stdout / no stderr" assertions cannot fail today                                                                                                                   | P2  | Not applied: kept on purpose as regression guards for a future change that leaks bytes or diagnostics on a failure path.                                                          |
+| 8   | Nothing in CI imported the deployed worker adapter, so a broken `dist/` or export map would stay green                                                                       | P2  | The check constructs `TypstPdfModelRenderer` from `/app/dist/invoice-pdfs/rendering/typst-pdf-model-renderer.js` with the absolute asset paths and the 30 s bound, and two `assert.throws` cases pin the relative-path and `60_001` refusals. |
+| 9   | The two asset `COPY` lines were root-owned, so a restrictive build-host umask could leave `eyadex` unable to read them                                                       | P2  | Both use `--chown=eyadex:eyadex`, matching the API image, whose assets arrive eyadex-owned through the deploy bundle.                                                            |
+| 10  | `.gitattributes` had no `*.mjs` rule, so a Windows checkout with `core.autocrlf=true` would break the shebang the check executes itself with                                 | P2  | `*.mjs text eol=lf`; every existing `docker/tests` blob was already LF, so nothing renormalizes.                                                                                 |
+| 11  | `process.argv[2] in STAGE_SLEEP_MS` also matched inherited `Object.prototype` keys, and `Atomics.wait` with a function timeout blocks forever                                | P2  | `Object.hasOwn`.                                                                                                                                                                 |
+| 12  | The comment claimed the `refused(...)` cases verify the compiled bridge's oversize sentinel, while all three stop before `qpdf-memory` runs                                 | P2  | The comment is reworded, and a direct case attaches an incompressible base64 stream to the catalog and requires `from-json` to answer 21 with no bytes.                           |
+| 13  | The marker discriminator still needed the first stage to finish inside the bound, so a very slow machine could let a per-stage mutant pass silently                          | P2  | A second marker records the first stage, and run A requires it present, so that case fails loudly instead.                                                                       |
+| 14  | An environment problem (`--ipc=none`, so no `/dev/shm`) was reported as a render failure                                                                                     | P2  | An up-front `assert(existsSync("/dev/shm"))` next to the stand-in probe.                                                                                                        |
+| 15  | The marker assertion's message blamed a per-stage timeout for a hardcoded-bound failure                                                                                     | P2  | The message now says the bound is not shared across the stages.                                                                                                                  |
+| 16  | Task 4 Step 1 still described the superseded design                                                                                                                        | P2  | Reworded in place with an "As built" note.                                                                                                                                       |
+
+The check now runs in about 11 s in the worker image. `ci.yml` is 296 lines and
+`pdf-worker-toolchain.mjs` 290.
 
 ## Plan review outcomes
 
