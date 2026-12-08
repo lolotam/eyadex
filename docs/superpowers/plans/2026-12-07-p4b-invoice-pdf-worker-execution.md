@@ -53,7 +53,7 @@
 - `persistence/pg-pdf-artifact-ledger.ts`: dependency-injected facade only.
 - `shared/blob/s3-pdf-blobs.ts`: S3 client with the key policy and the never-versioned bucket check.
 - `__tests__/pdf-job-fixtures.ts` _(modified)_: seed upload/artifact rows and **release the global admission capacity**.
-- `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`.
+- `domain/pdf-artifact.spec.ts`, `domain/pdf-publication.spec.ts`, `__tests__/pdf-job-upload.db.spec.ts`, `__tests__/pdf-job-upload-writes.db.spec.ts`, `__tests__/pdf-job-publish.db.spec.ts`, `shared/blob/s3-pdf-blobs.spec.ts`, plus `__tests__/pdf-job-upload-support.ts` (the harness both upload suites share) and `__tests__/pdf-job-write-blocks.ts` _(modified)_ (the deadline-closing trigger).
 
 ### Task 1: Pure rules
 
@@ -106,7 +106,7 @@
 
 ### Task 3: Upload allocation and state writes
 
-**Files:** create the port, `pg-pdf-upload.ts`, the facade and `pdf-job-upload.db.spec.ts`; modify the fixtures.
+**Files:** create the port, `pg-pdf-upload.ts`, the facade, `pdf-job-upload.db.spec.ts` (allocation), `pdf-job-upload-writes.db.spec.ts` (the two conditional writes) and `pdf-job-upload-support.ts` (the shared harness); modify the fixtures and `pdf-job-write-blocks.ts`.
 
 - [ ] **Step 1: Seed and write failing DB tests** as `eyadex_app`:
 
@@ -130,7 +130,7 @@
   INSERT INTO invoice_pdf_upload_attempts
     (clinic_id,id,job_id,attempt,fence,state,storage_key,upload_deadline_at,created_at,updated_at)
   SELECT j.clinic_id,$2,j.id,j.attempt,j.fence,'allocated',
-         'clinic/'||j.clinic_id::text||'/invoice-pdfs/'||j.id::text||'/'||$2::text,
+         $6,
          LEAST(j.lease_until,j.deadline_at),clock_timestamp(),clock_timestamp()
   FROM invoice_pdf_jobs j
   WHERE j.clinic_id=$1 AND j.id=$3 AND j.status='running'
@@ -138,8 +138,13 @@
     AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()
     AND LEAST(j.lease_until,j.deadline_at)>clock_timestamp()
   FOR UPDATE
-  RETURNING id
+  RETURNING id,attempt,fence::text,state,storage_key,upload_deadline_at::text,
+            (upload_deadline_at>clock_timestamp()) AS window_open
   ```
+
+  `$6` is `pdfStorageKey(fence.clinicId, fence.jobId, uploadId)`: the domain function owns the key
+  shape and refuses a non-canonical identifier before any statement, and the table `CHECK` still
+  verifies the stored key against the row's own ids.
 
   `markUploaded` and `markUnknown` are conditional updates on `(clinic_id,id,job_id,attempt,fence,state)`
   with `RETURNING`; zero rows throws a private `PdfUploadMiss` that rolls the transaction back, and a
@@ -171,7 +176,7 @@
 
 ### Task 4: Publication
 
-**Files:** create `pg-pdf-publish.ts`, extend the facade, write `pdf-job-publish.db.spec.ts`.
+**Files:** create `pg-pdf-publish.ts`, write `pdf-job-publish.db.spec.ts`, and extend **both** the port and the facade with `publish`.
 
 - [ ] **Step 1: Write failing DB tests** as `eyadex_app`:
 
@@ -300,3 +305,44 @@ before the gates were re-run:
 11. **`delete` and `exists` take no `AbortSignal`** (the port shape this plan specifies), so a 30 s
     control call cannot be cancelled by a lease deadline. Harmless while every write is fenced in the
     database; worth knowing before the P4b-3 sweeper is designed.
+
+## Task 3 review outcomes
+
+Two independent reviews of the Task 3 code (a read-only Antigravity Carbon run and an independent
+MiniMax M4 verifier) both answered `changes required`. Everything they raised was applied before the
+gates were re-run:
+
+| #   | Finding                                                                                                                                                                                        | Sev | Verdict | Applied as                                                                                                                                       |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 21  | `PdfUploadAllocation` had no `state`, so the caller could not tell `own_success` on an `allocated` row (upload again) from `own_success` on an `uploaded`/`published` row (never upload again) | P1  | accept  | `ReusablePdfUploadState` and `state` on the allocation payload, in the port, the adapter and the specs.                                          |
+| 22  | The stale `attempt`/`fence` assertions for the conditional writes ran after the row had left `allocated`, so deleting those columns from the `UPDATE` would still pass                         | P1  | accept  | `pdf-job-upload-writes.db.spec.ts` refuses both writes for a stale attempt and a stale fence while the row is still `allocated`.                 |
+| 23  | The plan-required refusal for an expired `lease_until` was untested                                                                                                                            | P1  | accept  | `setLeaseWindow(clinicId, jobId, -1, 30)` then `lost_lease` with no row.                                                                         |
+| 24  | The adapter rebuilt `storage_key` in SQL and typed the states as `string`, leaving `pdfStorageKey` unused and the states unchecked                                                             | P1  | accept  | The adapter calls `pdfStorageKey`, types `UploadRow["state"]` as `PdfUploadState`, and `reusableState` narrows to `ReusablePdfUploadState`.      |
+| 25  | The guard test could pass as a zero-row miss on a slow host                                                                                                                                    | P2  | accept  | `installUploadDeadlineClose()` rewrites the deadline before the guard and counts the rows it saw in a sequence; the spec asserts the count is 1. |
+| 26  | `uploaded`/`published` rows were only tested with an open window                                                                                                                               | P2  | accept  | The state loop seeds them with `deadlineInSeconds: -5` and still expects `own_success`.                                                          |
+| 27  | The upload spec would exceed 300 lines                                                                                                                                                         | P2  | accept  | Split by responsibility: allocation, conditional writes, and a shared harness module.                                                            |
+
+### Open items this task adds
+
+12. **A re-entrant `allocateUpload` does not re-check the job row.** `admitPdf` supersedes a `running`
+    job by flipping its status, incrementing its fence and clearing its lease, while the upload attempt
+    row stays as evidence. A repeat call from the superseded worker inside the original window still
+    answers `own_success` from the upload row, so the stale worker may perform one avoidable S3 `PUT`
+    before publication refuses it. Options: (a) re-read the job row inside the same transaction and
+    answer `lost_lease` when it is no longer running with the same attempt and fence — a small change
+    that removes the orphan write; (b) keep the table as written and let the P4b-3 sweeper clean up.
+    Recommendation: (a), decided before P4b-3 wires the caller.
+13. **The P4b-3 sweeper must also cover expired `allocated` attempts.** Open item 1 names orphaned
+    `unknown` and `uploaded` attempts; a worker that died mid-`PUT` leaves an `allocated` row that may
+    already have an object in the bucket.
+14. **Database failures must be classified by the caller.** `PgPdfArtifactLedger` propagates
+    `DatabaseError`, and `pdfFailureFromError` only knows `PdfCauseError` and `ConfigurationError`, so
+    a raw database error maps to `store_unavailable` + `pdf_failure_unmapped`. P4b-3 must wrap
+    persistence errors in `PdfCauseError("pdf_db_unavailable", { cause })` or extend the mapper.
+15. **`pdf-job-fixtures.ts` is at 285 lines.** Task 4 needs artifact seeding, so it must use a
+    dedicated fixture module rather than appending to this file.
+16. **The conditional writes are fenced on the upload row only.** `markUploaded` and `markUnknown`
+    match `(clinic_id, id, job_id, attempt, fence, state)` on `invoice_pdf_upload_attempts` and do not
+    re-check the job's own attempt and fence; a stale worker may advance its own dead attempt's row and
+    is then refused at publication. This is the plan's boundary, recorded here so P4b-3 does not assume
+    the job fence is enforced twice.
