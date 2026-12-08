@@ -86,12 +86,21 @@ packages/db     the only path to PostgreSQL: withTenant/withNewTenant/withNoTena
 packages/auth   Better Auth config (+ two-factor). The ONLY place sessions/passwords are handled
 packages/secrets    the outbox seal + the field cipher + the civil ID blind index (ADR-0028)
 packages/ids    UUID v7 with injected time + entropy
+packages/invoice-pdf  Pure allowlisted invoice PDF model, header/model types and formatting (ADR-0037)
 packages/observability  pino + redaction, request context
 db/sql + db/migrate.sh  PostgreSQL 18, forced RLS: the only way to change a database (ADR-0024)
 ```
 
 The workspace is pnpm + Turborepo (`pnpm-workspace.yaml`, `turbo.json`); `pnpm typecheck`,
 `pnpm lint`, `pnpm test` and `pnpm build` run the pipeline across every package.
+
+The root `@eyadex/invoice-pdf` entrypoint owns only the pure model and depends on contracts.
+It never loads Node process or filesystem modules. The explicit `@eyadex/invoice-pdf/runtime`
+subpath owns bounded subprocess execution, process-group cleanup and dump-policy checks.
+Neither entrypoint imports API code. The API retains tenant reads, authorization, model input
+composition, logo validation/temporary-file ownership, the Typst adapter and native assets.
+Its old model and process modules remain compatibility re-exports with identical class identity.
+The worker is not wired to either entrypoint in this slice.
 
 ### 2.1 Backend module shape — identical in every module
 
@@ -238,3 +247,12 @@ Report only real defects, ranked by severity. Check first:
 - [ ] Blocking review findings resolved; non-blocking ones answered on their threads and listed
       under **Follow-ups** for one follow-up PR (`CLAUDE.md` §2.1); `roadmap.md` and PRD §5.6
       status updated
+
+P2d ownership: `@eyadex/invoice-pdf/runtime` also owns Typst model rendering
+orchestration with trusted deployment paths and a lazy, single-owner prepared-logo
+handle. The API adapter resolves its own `render.mjs` and retains logo retrieval,
+validation and temporary-file creation. Native/template assets stay API-owned.
+Root exports remain pure; API/worker activation and performance, crash, logo and
+staging HOLD gates remain unchanged.
+
+PDF ledger ownership: migration 0077 and [ADR-0038](docs/adr/0038-bounded-pdf-job-ledger.md) define tenant RLS, transactional capacity, upload fencing and dispatcher-only retention. Worker wiring and shared migration remain release-gated.
