@@ -192,14 +192,16 @@
 
 ## Task 2 — render-input readers under RLS
 
-- [ ] **Step 1: Wire the dependency.** `apps/worker/package.json` gains
+- [x] **Step 1: Wire the dependency.** `apps/worker/package.json` gains
       `"@eyadex/invoice-pdf": "workspace:*"` and `"files": ["dist"]` (without it `pnpm deploy` copies
       `apps/worker/src` into the image and the source-free bundle check fails); `pnpm install` updates
       `pnpm-lock.yaml`. Confirm the deployed bundle has no `src`.
-- [ ] **Step 2: Write the failing database spec.** `__tests__/pdf-render-inputs.db.spec.ts` with
+- [x] **Step 2: Write the failing database spec.** `__tests__/pdf-render-inputs.db.spec.ts` with
       `__tests__/pdf-render-fixtures.ts` (its own module: one clinic with a branch, a patient, an invoice with
-      two lines seeded in **reverse** position order, a line discount, an invoice discount and a tax line; a
-      second clinic with the same shape; synthetic phone placeholders). Cases:
+      two lines seeded in **reverse** position order, a line discount, an invoice discount and a void invoice;
+      a second clinic with the same shape; synthetic phone placeholders; real Arabic display names, so every
+      case proves the Arabic round trip). `invoice_lines.kind` admits only `service` and `free`, so there is
+      no separate tax line — the invoice-level `tax_rate_bp` / `tax_minor` carry the tax. Cases:
   1. a live invoice at the leased version and revisions answers `ready`, and
      `invoiceSchema.parse(snapshot.invoice)` succeeds — number, status, issued date, currency and exponent,
      the four money strings, `invoiceDiscount`, `voidReason`, `voidedAt`, `version`, branch names, both
@@ -215,9 +217,9 @@
      row while `read()` still completes, and `db.withTenant` was called exactly once;
   8. the reader reads no patient data beyond the display name — the snapshot carries no civil ID, phone,
      file number or settlement.
-- [ ] **Step 3: Run and confirm the missing module failure.**
+- [x] **Step 3: Run and confirm the missing module failure.**
       `pnpm --filter @eyadex/worker test:db -- src/invoice-pdfs/__tests__/pdf-render-inputs.db.spec.ts`.
-- [ ] **Step 4: Implement.** `ports/pdf-render-inputs.ts`:
+- [x] **Step 4: Implement.** `ports/pdf-render-inputs.ts`:
 
   ```ts
   export interface PdfRenderSnapshot {
@@ -276,7 +278,7 @@
   the stored strings and the reader performs no arithmetic. `stale` is a **pre-render guard only**: it is
   not a currentness guarantee at publication, which stays a P5 gate.
 
-- [ ] **Step 5: Re-run and commit.** `feat(worker): read invoice render inputs under RLS`.
+- [x] **Step 5: Re-run and commit.** `feat(worker): read invoice render inputs under RLS`.
 
 ## Task 3 — the worker renderer port, adapter and failure translation
 
@@ -425,6 +427,16 @@
 14. **The sentinel exit code 21 is a convention, not a standard.** It is outside Node's 1–14 range and
     outside the memory bridge's generic exit 2, which is what makes it safe. A future tool added to the
     pipeline must not reuse 21 for anything else.
+15. **The `AT TIME ZONE 'UTC'` guard on `issued_at` / `voided_at` has no regression test.** The reader is
+    correct by construction — `AT TIME ZONE 'UTC'` on a `timestamptz` yields a naive timestamp, and
+    `to_char` on a naive timestamp applies no timezone — but dropping the clause would only show up in a
+    non-UTC session, which the suite cannot produce: the guarded `tx.execute` forbids `SET`, `set_config`
+    is on the statement guard's ban list, and a connection-string `options=-c TimeZone=…` parameter is not
+    honoured (verified with `psql`; not re-verified with the driver). Revisit if `packages/db` gains a
+    supported way to open a session with a non-default timezone.
+16. **The `kind='free'` line branch and a non-null `provider_id` are never exercised.** Every seeded line
+    is `service` with `provider_id = NULL`. Both are trivial passthroughs, so a future slice may add them
+    to the fixture rather than this one growing past the 300-line limit.
 
 ## Task 1 review outcomes
 
@@ -452,6 +464,34 @@ Round 2 ran the same two reviewers over the fixed change set; both answered
 | 4   | `Object.freeze({ ...defaults, ...limits })` let an explicitly `undefined` key override the default and fail construction                               | P2  | The constructor drops explicitly-undefined keys before merging.                                                                                  |
 | 5   | The plan's `run()` snippet omitted the `outputLimit !== undefined` gate, and its File map and steps omitted the round-1 additions                      | P2  | The snippet, the File map and Steps 1 and 3 now match the code, including the cross-platform exit-4 case and the `prepareWithinDeadline` change. |
 | 6   | The API spec's missing-binary case still accepted any `PdfProcessError`                                                                                | P2  | It asserts `{ code: "pdf_render_failed" }`.                                                                                                      |
+
+## Task 2 review outcomes
+
+Two independent reviews of the implemented Task 2 ran (a read-only Antigravity Carbon run and an
+independent MiniMax M4 verifier). The verifier answered `changes required` with one P1; every finding
+is applied.
+
+| #   | Finding                                                                                                                                                                                   | Sev | Applied as                                                                                                                                                                                                    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `read` was not `async`, so a malformed render revision threw synchronously out of the port instead of returning a rejected promise, which `packages/db` documents as the wrong convention | P1  | `read` is `async`, the port JSDoc declares `@throws`, and a spec proves the rejection.                                                                                                                        |
+| 2   | The `COALESCE(..., '[]'::jsonb)` branch — an invoice whose every line is archived — was never exercised, so a dropped `COALESCE` would crash the render loop                              | P2  | A case archives every line of the void invoice and asserts `lines: []` with `invoiceSchema.parse` still accepting.                                                                                            |
+| 3   | Nothing asserted the reader issues exactly **one** `tx.execute`; two calls inside one tenant transaction would each take their own READ COMMITTED snapshot                                | P2  | The no-lock case reads through a counting `Database` wrapper and asserts one statement.                                                                                                                       |
+| 4   | No case proved Arabic survives the seed → read round trip; the implementer claimed `psql` argv cannot carry it on Windows                                                                 | P2  | The orchestrator disproved the claim empirically (13 characters, byte-identical, through `execFileSync` argv) and the fixture now seeds real Arabic display names.                                            |
+| 5   | `stillHeld()` was asserted after a 10 s hold, so a loaded runner could see the holder already committed                                                                                   | P2  | The hold defaults to 30 s.                                                                                                                                                                                    |
+| 6   | The `AT TIME ZONE 'UTC'` guard is correct by construction but unguarded against a future refactor                                                                                         | P2  | Recorded as open item 15: the guarded `tx.execute` forbids `SET`, and a connection-string `options` parameter is not honoured, so a non-UTC session cannot be produced through the public `Database` surface. |
+| 7   | `pdfRenderRevisionMatches` has no consumer and no test in this commit                                                                                                                     | P2  | Kept in Task 3, which the plan already assigns its unit spec; the domain spec is now explicitly required there.                                                                                               |
+| 8   | `patientPhone` was `+96500000000`, an unassignable but number-shaped placeholder                                                                                                          | P2  | It is `SYNTHETIC-PATIENT-PHONE`.                                                                                                                                                                              |
+| 9   | The plan's fixture step asked for a tax line the schema cannot hold                                                                                                                       | P2  | The step now says so, so Task 5 does not re-litigate it.                                                                                                                                                      |
+| 10  | The `NULL` header branches and the `kind='free'` line branch were never exercised                                                                                                         | P2  | A case nulls the branch contact, the commercial registration number and the logo key and asserts they stay null; the `free` line stays an open item (16).                                                     |
+
+The Antigravity Carbon run answered `approve with non-blocking findings`; its findings are applied too.
+
+| #   | Finding                                                                                                      | Sev | Applied as                                                                                                                                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------ | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 11  | The parser accepted a `render_revision` longer than the `varchar(256)` column the API enforces               | P2  | Both `pdfRenderRevisions` and `pdfRenderRevisionMatches` refuse a value longer than 256; Task 3's domain spec covers the 256/257 boundary.                                                             |
+| 12  | The no-lock holder locked only `invoices`, so a scoped `FOR SHARE OF c, b, p` or a line lock would not block | P2  | The holder now takes `FOR UPDATE` on `invoices`, `clinics`, `branches`, `patients` and `invoice_lines`.                                                                                                |
+| 13  | No case proved the snapshot is render-ready                                                                  | P2  | Case 1 passes the snapshot through `invoicePdfModel`.                                                                                                                                                  |
+| 14  | Raw UTF-8 in `psql` argv is unsafe on this host                                                              | P2  | Not applied: the orchestrator measured it — 13 characters, `length()` 13 in PostgreSQL, byte-identical through `execFileSync` argv — and the seeded Arabic now round-trips through the real read path. |
 
 ## Plan review outcomes
 
