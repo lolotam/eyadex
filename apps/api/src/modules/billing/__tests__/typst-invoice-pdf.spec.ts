@@ -1,7 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { MemoryPdfProcess } from "@eyadex/invoice-pdf/runtime";
 import type { InvoicePdfModel } from "../domain/invoice-pdf-model.ts";
 import { TypstInvoicePdfRenderer } from "../rendering/typst-invoice-pdf.ts";
+
+const renderScript = fileURLToPath(
+  new URL("../../../../assets/invoice-pdf/render.mjs", import.meta.url),
+);
 
 const mocks = vi.hoisted(() => ({ policy: vi.fn(), logo: vi.fn() }));
 vi.mock("node:fs", () => ({
@@ -54,6 +60,8 @@ it("passes identical model bytes and an API-resolved script with single-owner cl
       qpdf: "/qpdf",
       fonts: "/fonts",
       root: "/private",
+      executionMs: 5000,
+      outputBytes: 5_242_880,
       logoFile: "logo.png",
     });
     expect(Buffer.from(job.input).toString()).toBe(JSON.stringify(model));
@@ -70,4 +78,27 @@ it("passes identical model bytes and an API-resolved script with single-owner cl
   expect(Buffer.from(await renderer.render(model, load)).toString()).toBe("synthetic-pdf");
   expect(load).toHaveBeenCalledOnce();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+// The child refuses a present-but-invalid bound before it reads stdin or spawns a
+// tool, so this runs on every platform and needs no native binary.
+it.each([
+  { executionMs: 0 },
+  { executionMs: 60_001 },
+  { executionMs: 1.5 },
+  { executionMs: "5000" },
+  { executionMs: null },
+  { outputBytes: 0 },
+  { outputBytes: 5_242_881 },
+  { outputBytes: null },
+])("refuses the invalid child contract %o with exit 4 and no output", (bounds) => {
+  const result = spawnSync(process.execPath, [renderScript, JSON.stringify(bounds)], {
+    input: Buffer.alloc(0),
+    env: {},
+    cwd: "/",
+    timeout: 5000,
+  });
+  expect(result.status).toBe(4);
+  expect(result.stdout).toHaveLength(0);
+  expect(result.stderr).toHaveLength(0);
 });
