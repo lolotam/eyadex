@@ -10,20 +10,21 @@
 
 ## Decisions
 
-| Decision              | Choice                                                                                                                                                                                                                                                                     |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Where rendering runs  | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (P4b-3). P4b-2 wires nothing.                                                                                                                                                                         |
-| Worker render bound   | **30 s**. The job's execution deadline is 60 s from the claim and cannot be extended (`heartbeatPdfJob` caps `lease_until` at `deadline_at`), so a render that used the whole 60 s could never publish. Half the deadline leaves room for sealing, upload and publication. |
-| Runtime ceiling       | `MemoryPdfProcess` keeps **5 s as its default** and raises its **ceiling to 60 s** (ADR-0038's approved worker execution bound). The API adapter passes no limits, so the synchronous API path is unchanged.                                                               |
-| Size overflow         | A third `PdfProcessError` code, `pdf_size_limit`, raised **only** when the child's output passes `outputBytes`. Timeout, non-zero exit, early exit and a missing binary stay `pdf_render_failed`.                                                                          |
-| Invalid model         | The model builder's `pdf_model_invalid` maps to the existing terminal `invalid_model`.                                                                                                                                                                                     |
-| Other render failures | A new `pdf_render_failed` cause maps to the retryable `store_unavailable` with its own log code, so an oversize document is no longer retried as a store outage.                                                                                                           |
-| Assets                | The worker image copies the API-owned `apps/api/assets/invoice-pdf/*.mjs` and `apps/api/assets/fonts` **from the same repository files**. Nothing moves, nothing is duplicated in the repository, and the native recipe stays in `build-native.sh`.                        |
-| Logo                  | P4b-2 reads `logo_blob_key` and renders **without** a logo: the worker has no medical-blob store and `PdfBlobStore` has no `get`. The logo path is a P4b-3 item.                                                                                                           |
-| Registration          | None. No `main.ts`, no Nest module, no config key, no log event, no HTTP route, no workflow change beyond the image checks, no activation.                                                                                                                                 |
-| Database              | No SQL and no migration. Read-only `SELECT`s as `eyadex_app` inside one `withTenant` transaction.                                                                                                                                                                          |
-| Dependencies          | One workspace dependency (`@eyadex/invoice-pdf`) on `apps/worker`; no external package, no supply-chain override.                                                                                                                                                          |
-| Version check         | The reader filters on `invoices.version = invoice_version`; a moved version answers `stale` instead of rendering a stale invoice.                                                                                                                                          |
+| Decision              | Choice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where rendering runs  | In the worker, behind `INVOICE_PDFS_ENABLED` at the composition root (P4b-3). P4b-2 wires nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Worker render bound   | **30 s**. The job's execution deadline is 60 s from the claim and cannot be extended (`heartbeatPdfJob` caps `lease_until` at `deadline_at`), so a render that used the whole 60 s could never publish. 30 s + 2 s queue + 1 s cleanup leaves 27 s for sealing, upload and publication.                                                                                                                                                                                                                                                                                                                              |
+| Runtime ceiling       | `MemoryPdfProcess` keeps **5 s as its default** and raises its **ceiling to 60 s** (ADR-0038's approved worker execution bound). The API adapter passes no limits, so the synchronous API path is unchanged — and the API spec pins that.                                                                                                                                                                                                                                                                                                                                                                            |
+| Size overflow         | A third `PdfProcessError` code, `pdf_size_limit`. It must be reachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 and the parent can never see an overflow. `render.mjs` therefore takes `outputBytes` from the argv JSON, raises those two steps' `maxBuffer` above the contract, checks the produced bytes itself, and exits with the **sentinel code 3**; `TypstInvoicePdfRenderer.render` maps `PdfProcessError("pdf_render_failed", 3)` to `pdf_size_limit`. The parent's own stdout overflow stays `pdf_size_limit`. |
+| Invalid model         | The model builder's `pdf_model_invalid` maps to the existing terminal `invalid_model`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Other render failures | A new `pdf_render_failed` cause maps to the retryable `store_unavailable` with its own log code. A new `pdf_renderer_unavailable` cause does the same for `PdfCleanupError`, which Task 1 also raises when an instance is already unavailable.                                                                                                                                                                                                                                                                                                                                                                       |
+| Assets                | The worker image copies the API-owned `apps/api/assets/invoice-pdf/*.mjs` and `apps/api/assets/fonts` **from the same repository files**. Nothing moves, nothing is duplicated in the repository, and the native recipe stays in `build-native.sh`.                                                                                                                                                                                                                                                                                                                                                                  |
+| Logo                  | P4b-2 reads `logo_blob_key` and renders **without** a logo: the worker has no medical-blob store and `PdfBlobStore` has no `get`. The logo path is a P4b-3 item and gates activation.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Registration          | None. No `main.ts`, no Nest module, no config key, no log event, no HTTP route, no workflow change beyond the image checks, no activation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Database              | No SQL and no migration. One `SELECT` statement as `eyadex_app` inside one `withTenant` transaction, with no row lock.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Dependencies          | One workspace dependency (`@eyadex/invoice-pdf`) on `apps/worker`; no external package, no supply-chain override.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Identity check        | The reader filters on `invoices.version = invoice_version` **and** on the three guarded display revisions carried by the job's `render_revision`; anything else answers `stale`.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Atomic snapshot       | Invoice, header, patient name and the ordered active lines come from **one statement**, so the totals and the lines cannot come from two committed versions.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Scope
 
@@ -37,18 +38,19 @@
 ## Global constraints
 
 - At most 300 lines per file. Arabic JSDoc with `@param` and `@returns` on every exported declaration under
-  `domain/**` and every method in `ports/**`; identifiers stay English, spelled exactly as in the code.
+  `domain/**` and every method in `ports/**`; a doc comment moves in the same commit as the code it describes.
 - Every tenant access through `withTenant(clinicId, tx => …)`; the raw Drizzle client is never exported.
   Production reads run as `eyadex_app`; the owner role only seeds and inspects tests.
 - No patient data in logs, argv, temp files or caches; no document bytes, child stderr, paths or native
   exception text in any error. Child stderr stays discarded and the child environment stays empty.
 - No `db/sql` file, no migration, no `apps/api` **TypeScript source** change. The only API-side edits are
-  `apps/api/assets/invoice-pdf/render.mjs` (its deadline), `apps/api/assets/invoice-pdf/README.md` (the
-  limits paragraph) and two assertions in `apps/api/src/modules/billing/__tests__/pdf-process.spec.ts`.
+  `apps/api/assets/invoice-pdf/render.mjs`, `apps/api/assets/invoice-pdf/README.md`,
+  `apps/api/src/modules/billing/__tests__/pdf-process.spec.ts` and
+  `apps/api/src/modules/billing/__tests__/typst-invoice-pdf.spec.ts`.
 - Nothing may be imported by the production composition: `apps/worker/src/main.ts` and `worker.ts` stay
   free of `invoice-pdfs` rendering imports.
 - No new external dependency, no supply-chain override, no secret, token, password or real phone number in
-  code, tests or comments.
+  code, tests or comments (fixtures use synthetic placeholders only).
 - Every deadline that the database owns comes from `clock_timestamp()`. The renderer's bound is a constant
   passed by the caller, never a clock read.
 
@@ -57,34 +59,40 @@
 **`packages/invoice-pdf`** (modified — outside `apps/worker`, required by the bound and the error contract)
 
 - `src/runtime/pdf-process.ts` — split the default limits from the ceiling (default 5 s, ceiling 60 s);
-  add the `pdf_size_limit` code for an output overflow.
+  expose `readonly limits`; add the `pdf_size_limit` code for an output overflow; raise `PdfCleanupError`
+  when an instance is already unavailable.
 - `src/runtime/typst-invoice-pdf.ts` — accept optional limits, pass them to the process, forward
-  `executionMs` in the job JSON.
+  `executionMs` and `outputBytes` in the argv JSON, map the sentinel exit code to `pdf_size_limit`.
 - `src/runtime/index.ts` — export the limits type.
 - `src/runtime/pdf-process-limits.spec.ts` _(new)_ — the changed behaviour only; the API suite keeps the rest.
-- `src/runtime/typst-invoice-pdf.spec.ts` — the job JSON carries `executionMs`; limits reach the process.
+- `src/runtime/typst-invoice-pdf.spec.ts` — the argv JSON carries both numbers and the sentinel maps.
 
 **`apps/api/assets/invoice-pdf`** (modified)
 
-- `render.mjs` — the child deadline comes from `config.executionMs` (integer 1..60 000), default 5 000.
-- `README.md` — the limits paragraph states the default, the ceiling and the `pdf_size_limit` code.
+- `render.mjs` — the child deadline and the PDF bound come from `config.executionMs` / `config.outputBytes`
+  (a present-but-invalid value is a fatal configuration error, not a silent default); the sentinel exit code.
+- `README.md` — the limits paragraph.
 
-**`apps/api/src/modules/billing/__tests__/pdf-process.spec.ts`** (modified — two assertions)
+**`apps/api/src/modules/billing/__tests__/`** (modified — assertions only)
 
-- the overflow case expects `pdf_size_limit`; the ceiling case expects `executionMs: 60001` to throw.
+- `pdf-process.spec.ts` — the overflow case expects `pdf_size_limit`; the ceiling case uses `60001`.
+- `typst-invoice-pdf.spec.ts` — the argv JSON gains `executionMs: 5000` and `outputBytes: 5_242_880`.
 
 **`apps/worker`** (new unless marked)
 
-- `package.json` _(modified)_ — `"@eyadex/invoice-pdf": "workspace:*"`; `pnpm-lock.yaml` follows.
+- `package.json` _(modified)_ — `"@eyadex/invoice-pdf": "workspace:*"` and `"files": ["dist"]`;
+  `pnpm-lock.yaml` follows.
 - `src/invoice-pdfs/ports/pdf-render-inputs.ts` — the snapshot reader port and its answer.
 - `src/invoice-pdfs/ports/pdf-model-renderer.ts` — the model renderer port.
-- `src/invoice-pdfs/persistence/pg-pdf-render-inputs.ts` — one `withTenant` transaction.
+- `src/invoice-pdfs/persistence/pg-pdf-render-inputs.ts` — one `withTenant`, one statement.
+- `src/invoice-pdfs/domain/pdf-render-revision.ts` — the job's `render_revision` against the three revisions.
+- `src/invoice-pdfs/domain/pdf-artifact.ts` _(modified)_ — the `pdf_render_failed` and
+  `pdf_renderer_unavailable` causes and their log codes.
+- `src/invoice-pdfs/domain/pdf-artifact.spec.ts` _(modified)_, `domain/pdf-render-revision.spec.ts` _(new)_.
 - `src/invoice-pdfs/rendering/pdf-render-failure.ts` — renderer/builder error → `PdfCauseError`.
 - `src/invoice-pdfs/rendering/typst-pdf-model-renderer.ts` — the adapter over `TypstInvoicePdfRenderer`.
-- `src/invoice-pdfs/domain/pdf-artifact.ts` _(modified)_ — the `pdf_render_failed` cause and log code.
-- `src/invoice-pdfs/domain/pdf-artifact.spec.ts` _(modified)_.
 - `src/invoice-pdfs/rendering/pdf-render-failure.spec.ts`, `rendering/typst-pdf-model-renderer.spec.ts`.
-- `src/invoice-pdfs/__tests__/pdf-render-fixtures.ts` — its own module; `pdf-job-fixtures.ts` is at 285 lines.
+- `src/invoice-pdfs/__tests__/pdf-render-fixtures.ts` — its own module; `pdf-job-fixtures.ts` is at 262 lines.
 - `src/invoice-pdfs/__tests__/pdf-render-inputs.db.spec.ts`.
 - `Dockerfile` _(modified)_ — the `pdf-tools` stage, native libraries, `/pdf-root`, fonts, the launcher entrypoint.
 
@@ -95,63 +103,90 @@
 
 **Docs**
 
-- `docs/adr/0039-worker-pdf-toolchain-assets.md` _(new)_.
+- `docs/adr/0039-worker-pdf-renderer-and-toolchain.md` _(new)_.
 - `docs/adr/0037-bilingual-server-pdf.md` _(modified)_ — an amendment pointing at ADR-0039.
 - `CLAUDE.architecture.md` _(modified)_ — the worker owns its render-input reads and consumes the shared assets.
-- `docs/specs/finance-f1-pdf-design.md` _(modified)_ — §4 gains the worker bound and the storage key already in the ledger.
+- `docs/specs/finance-f1-pdf-design.md` _(modified)_ — §4's bound, mechanism and storage key.
 - This plan.
 
 ## Task 1 — the runtime contract
 
 - [ ] **Step 1: Write the failing specs.**
   - `packages/invoice-pdf/src/runtime/pdf-process-limits.spec.ts`:
-    1. a default instance keeps `executionMs` 5 000, `queueMs` 2 000, `outputBytes` 5 242 880, `cleanupMs` 1 000 —
-       proved by a child that sleeps past 5 s being killed while a 100 ms child succeeds;
-    2. `{ executionMs: 60_000 }` is accepted and `{ executionMs: 60_001 }`, `{ executionMs: 0 }`,
+    1. a default instance exposes `limits` `{ executionMs: 5000, queueMs: 2000, outputBytes: 5_242_880, cleanupMs: 1000 }`;
+    2. `{ executionMs: 5_001 }` and `{ executionMs: 60_000 }` are accepted; `{ executionMs: 60_001 }`,
+       `{ queueMs: 2_001 }`, `{ outputBytes: 5_242_881 }`, `{ cleanupMs: 1_001 }`, `{ executionMs: 0 }` and
        `{ executionMs: 1.5 }` are refused with `pdf_render_failed`;
-    3. an output overflow rejects `pdf_size_limit`, while a timeout, a non-zero exit and a missing binary
-       still reject `pdf_render_failed`;
-    4. an instance that already failed a cleanup refuses new work with `pdf_render_failed`.
+    3. a child that writes exactly `outputBytes` resolves and one that writes `outputBytes + 1` rejects
+       `pdf_size_limit` (the boundary, not a margin);
+    4. a child killed at the default 5 s bound rejects `pdf_render_failed` (this case needs
+       `{ timeout: 15_000 }`, because Vitest's own default is 5 000 ms);
+    5. a non-zero exit and a missing binary still reject `pdf_render_failed`;
+    6. after a cleanup failure, and after an unconfirmed group exit on Linux, the instance refuses new
+       work with `PdfCleanupError` (this case is gated on `process.platform === "linux"`).
   - `packages/invoice-pdf/src/runtime/typst-invoice-pdf.spec.ts`: the argv JSON carries
-    `executionMs: <the constructor limit>`, and the constructor forwards its limits to the process.
+    `executionMs` and `outputBytes` from the constructor limits, and a rejected
+    `PdfProcessError("pdf_render_failed", 3)` surfaces as `pdf_size_limit`.
 - [ ] **Step 2: Run and confirm the missing behaviour.** `pnpm --filter @eyadex/invoice-pdf test`.
 - [ ] **Step 3: Implement.**
-  - `pdf-process.ts`: `const defaults` (5 000 / 2 000 / 5 MiB / 1 000) and `const ceiling`
-    (60 000 / 2 000 / 5 MiB / 1 000); the constructor merges over `defaults` and validates against
-    `ceiling`; `execute` sets an `overflow` flag when `size > limits.outputBytes` and rejects
-    `new PdfProcessError(overflow ? "pdf_size_limit" : "pdf_render_failed", code ?? undefined)`.
-    Export the limits type as `PdfProcessLimits`.
+  - `pdf-process.ts`: `const defaults` (5 000 / 2 000 / 5 242 880 / 1 000) and `const ceiling`
+    (60 000 / 2 000 / 5 242 880 / 1 000); the constructor merges over `defaults` and validates against
+    `ceiling`; `readonly limits` returns the effective values; `execute` sets an `overflow` flag when
+    `size > limits.outputBytes` and rejects `new PdfProcessError(overflow ? "pdf_size_limit" : "pdf_render_failed", code ?? undefined)`;
+    `acquire()` and `release()` reject with `PdfCleanupError` while `unavailable`. Export the limits type
+    as `PdfProcessLimits`.
   - `typst-invoice-pdf.ts`: `constructor(paths: TypstPdfRuntimePaths, limits: Partial<PdfProcessLimits> = {})`,
-    `private readonly process = new MemoryPdfProcess(limits)`, and
-    `executionMs: <the effective limit>` inside the argv JSON. The effective limit must be read from the
-    process, not recomputed — expose a `readonly limits` getter on `MemoryPdfProcess`.
-  - `render.mjs`: `const executionMs = Number.isInteger(config.executionMs) && config.executionMs > 0 && config.executionMs <= 60000 ? config.executionMs : 5000;` then `const deadline = Date.now() + executionMs;`.
+    `private readonly process = new MemoryPdfProcess(limits)`, and `executionMs` plus `outputBytes` from
+    `this.process.limits` inside the argv JSON; `render` maps a rejection whose `exitCode` is the sentinel
+    `3` to `new PdfProcessError("pdf_size_limit", 3)`. Its Arabic JSDoc moves in the same commit.
+  - `render.mjs`:
+    ```js
+    const executionMs = config.executionMs === undefined ? 5000 : config.executionMs;
+    const outputBytes = config.outputBytes === undefined ? 5 * 1024 * 1024 : config.outputBytes;
+    if (!Number.isInteger(executionMs) || executionMs < 1 || executionMs > 60000) process.exit(4);
+    if (!Number.isInteger(outputBytes) || outputBytes < 1 || outputBytes > 5 * 1024 * 1024)
+      process.exit(4);
+    ```
+    then `const deadline = Date.now() + executionMs;`, a `PDF_HARD_CAP = 8 * 1024 * 1024` `maxBuffer` on the
+    two PDF steps, and after each of them
+    `if (result.error?.code === "ENOBUFS" || result.stdout.length > outputBytes) { process.exitCode = 3; throw new Error(); }`
+    — the sentinel wins over the generic `catch`. Verify the real `spawnSync` error code before relying on
+    it; the byte-length check must stand alone.
   - `apps/api/assets/invoice-pdf/README.md`: the limits paragraph.
-  - `apps/api/src/modules/billing/__tests__/pdf-process.spec.ts`: the overflow case expects
-    `pdf_size_limit`; the ceiling case uses `60001`.
+  - The two API specs: the overflow case expects `pdf_size_limit`; the ceiling case uses `60001`; the argv
+    expectation gains `executionMs: 5000` and `outputBytes: 5_242_880`, which pins the API adapter's bound.
 - [ ] **Step 4: Re-run and commit.** `pnpm --filter @eyadex/invoice-pdf test`,
-      `pnpm --filter @eyadex/api test`, then `feat(invoice-pdf): bound a worker render and name a size overflow`.
+      `pnpm --filter @eyadex/invoice-pdf build`, `pnpm --filter @eyadex/api test`, then
+      `feat(invoice-pdf): bound a worker render and name a size overflow`.
 
 ## Task 2 — render-input readers under RLS
 
-- [ ] **Step 1: Write the failing database spec.** `__tests__/pdf-render-inputs.db.spec.ts` with
+- [ ] **Step 1: Wire the dependency.** `apps/worker/package.json` gains
+      `"@eyadex/invoice-pdf": "workspace:*"` and `"files": ["dist"]` (without it `pnpm deploy` copies
+      `apps/worker/src` into the image and the source-free bundle check fails); `pnpm install` updates
+      `pnpm-lock.yaml`. Confirm the deployed bundle has no `src`.
+- [ ] **Step 2: Write the failing database spec.** `__tests__/pdf-render-inputs.db.spec.ts` with
       `__tests__/pdf-render-fixtures.ts` (its own module: one clinic with a branch, a patient, an invoice with
-      two lines, a line discount, an invoice discount and a tax line; a second clinic with the same shape).
-      Cases:
-  1. a live invoice at the leased version answers `ready` with the whole snapshot — number, status,
-     issued date, currency and exponent, the four money strings, `invoiceDiscount`, `voidReason`,
-     `voidedAt`, `version`, branch names, both line rows in position order with their discounts, the
-     clinic header (`clinicAr`, `clinicEn`, `timezone`, `address`, `phone`, `commercialRegNo`), the
-     patient display name and `logoKey`;
-  2. an archived line is absent and the order is by `position`;
-  3. a version that moved answers `stale` and reads nothing else;
-  4. an invoice of the other clinic answers `stale` (RLS negative: the row exists for the other clinic);
-  5. the reader opens exactly one tenant transaction and takes no lock (`pg_locks` shows none for the
-     invoice row after the read);
-  6. a void invoice answers `ready` with `voidReason` and `voidedAt` set.
-- [ ] **Step 2: Run and confirm the missing module failure.**
+      two lines seeded in **reverse** position order, a line discount, an invoice discount and a tax line; a
+      second clinic with the same shape; synthetic phone placeholders). Cases:
+  1. a live invoice at the leased version and revisions answers `ready`, and
+     `invoiceSchema.parse(snapshot.invoice)` succeeds — number, status, issued date, currency and exponent,
+     the four money strings, `invoiceDiscount`, `voidReason`, `voidedAt`, `version`, branch names, both
+     lines in position order with their discounts, the clinic header (`clinicAr`, `clinicEn`, `timezone`,
+     `address`, `phone`, `commercialRegNo`), the patient display name and `logoKey`;
+  2. an archived line is absent, and the order is by `position` (proved by the reverse-position seed);
+  3. a version that moved answers `stale`;
+  4. a moved clinic, branch **or** patient display revision answers `stale` while the invoice version is
+     unchanged (three cases);
+  5. an invoice of the other clinic answers `stale` (RLS negative: the row exists for the other clinic);
+  6. a void invoice answers `ready` with `voidReason` and `voidedAt` set;
+  7. the reader takes no row lock: a second connection holds an uncommitted `FOR UPDATE` on the invoice
+     row while `read()` still completes, and `db.withTenant` was called exactly once;
+  8. the reader reads no patient data beyond the display name — the snapshot carries no civil ID, phone,
+     file number or settlement.
+- [ ] **Step 3: Run and confirm the missing module failure.**
       `pnpm --filter @eyadex/worker test:db -- src/invoice-pdfs/__tests__/pdf-render-inputs.db.spec.ts`.
-- [ ] **Step 3: Implement.** `ports/pdf-render-inputs.ts`:
+- [ ] **Step 4: Implement.** `ports/pdf-render-inputs.ts`:
 
   ```ts
   export interface PdfRenderSnapshot {
@@ -163,11 +198,22 @@
   export type PdfRenderInputsAnswer =
     { readonly kind: "ready"; readonly snapshot: PdfRenderSnapshot } | { readonly kind: "stale" };
   export interface PdfRenderInputs {
-    read(clinicId, invoiceId, invoiceVersion): Promise<PdfRenderInputsAnswer>;
+    read(
+      clinicId: string,
+      invoiceId: string,
+      invoiceVersion: number,
+      renderRevision: string,
+    ): Promise<PdfRenderInputsAnswer>;
   }
   ```
 
-  `persistence/pg-pdf-render-inputs.ts` — one `db.withTenant(clinicId, …)`:
+  `domain/pdf-render-revision.ts`: `pdfRenderRevisions(renderRevision)` extracts the three numbers with
+  the same expression the database CHECK uses
+  (`^[A-Za-z0-9_.-]+:([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*)$`) and throws `TypeError` on anything else;
+  `pdfRenderRevisionMatches(renderRevision, revisions)` compares. The renderer prefix is deployment
+  configuration and is **not** compared here.
+
+  `persistence/pg-pdf-render-inputs.ts` — one `db.withTenant(clinicId, …)` and one statement:
 
   ```sql
   SELECT i.id, i.number, i.status, i.source, i.source_id, i.branch_id,
@@ -177,41 +223,44 @@
     i.tax_minor::text, i.total_minor::text, i.invoice_discount, i.void_reason,
     to_char(i.voided_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS voided_at, i.version,
     c.name_ar AS clinic_ar, c.name_en AS clinic_en, c.timezone, c.commercial_reg_no,
-    c.logo_blob_key, b.address, b.phone, p.full_name
+    c.logo_blob_key, b.address, b.phone, p.full_name,
+    COALESCE((SELECT jsonb_agg(l ORDER BY l.position) FROM (
+      SELECT position, kind, service_id, provider_id, description_ar, description_en, quantity,
+        unit_price_minor::text AS unit_price_minor, line_discount, line_total_minor::text AS line_total_minor
+      FROM invoice_lines
+      WHERE clinic_id = i.clinic_id AND invoice_id = i.id AND archived_at IS NULL
+    ) l), '[]'::jsonb) AS lines
   FROM invoices i
   JOIN branches b ON b.clinic_id = i.clinic_id AND b.id = i.branch_id
   JOIN clinics c ON c.id = i.clinic_id
   JOIN patients p ON p.clinic_id = i.clinic_id AND p.id = i.patient_id
   WHERE i.clinic_id = ${clinicId} AND i.id = ${invoiceId} AND i.version = ${invoiceVersion}
+    AND c.pdf_display_revision::text = ${clinicRevision}
+    AND b.pdf_display_revision::text = ${branchRevision}
+    AND p.pdf_display_revision::text = ${patientRevision}
   ```
 
-  then, only when the row exists:
+  Zero rows ⇒ `stale` (a moved version, a moved display revision, an unknown invoice, or another
+  clinic's invoice). The `Invoice` object omits `settlement` (optional in the contract); the money stays
+  the stored strings and the reader performs no arithmetic. `stale` is a **pre-render guard only**: it is
+  not a currentness guarantee at publication, which stays a P5 gate.
 
-  ```sql
-  SELECT position, kind, service_id, provider_id, description_ar, description_en, quantity,
-    unit_price_minor::text, line_discount, line_total_minor::text
-  FROM invoice_lines
-  WHERE clinic_id = ${clinicId} AND invoice_id = ${invoiceId} AND archived_at IS NULL
-  ORDER BY position
-  ```
-
-  Zero invoice rows ⇒ `stale`. The `Invoice` object omits `settlement` (optional in the contract); the
-  money stays the stored strings and the reader performs no arithmetic.
-
-- [ ] **Step 4: Re-run and commit.** `feat(worker): read invoice render inputs under RLS`.
+- [ ] **Step 5: Re-run and commit.** `feat(worker): read invoice render inputs under RLS`.
 
 ## Task 3 — the worker renderer port, adapter and failure translation
 
 - [ ] **Step 1: Write the failing specs.**
-  - `domain/pdf-artifact.spec.ts`: a `pdf_render_failed` cause maps to `store_unavailable` with the
-    `pdf_render_failed` log code, and every other cause keeps its mapping.
+  - `domain/pdf-artifact.spec.ts`: `pdf_render_failed` and `pdf_renderer_unavailable` map to
+    `store_unavailable` with their own log codes, and every other cause keeps its mapping.
+  - `domain/pdf-render-revision.spec.ts`: the parser accepts a canonical triple, refuses a malformed
+    value, and the matcher answers false on any difference.
   - `rendering/pdf-render-failure.spec.ts`: `pdf_busy` → `pdf_busy`; `pdf_size_limit` → `pdf_size_limit`;
-    `pdf_render_failed` and `PdfCleanupError` → `pdf_render_failed`; an `Error("pdf_model_invalid")` →
-    `pdf_invalid_model`; a `ConfigurationError` and an unknown error are rethrown unchanged; every
-    translated error keeps the original as `cause` and carries no document text.
-  - `rendering/typst-pdf-model-renderer.spec.ts`: the adapter passes the model through unchanged and
-    translates a rejected render into the mapped cause; a relative path in the trusted paths is refused
-    at construction with `pdf_render_failed`.
+    a plain `pdf_render_failed` → `pdf_render_failed`; `PdfCleanupError` → `pdf_renderer_unavailable`; an
+    `Error("pdf_model_invalid")` → `pdf_invalid_model`; a `ConfigurationError` and an unknown error are
+    rethrown unchanged; every translated error keeps the original as `cause` and carries no document text.
+  - `rendering/typst-pdf-model-renderer.spec.ts`: the adapter forwards `executionMs` to the runtime
+    renderer, refuses `0` and `60_001` at construction, passes **no** logo callback, returns the bytes
+    unchanged, and translates a rejection into the mapped cause.
 - [ ] **Step 2: Run and confirm the missing module failure.** `pnpm --filter @eyadex/worker test`.
 - [ ] **Step 3: Implement.**
   - `ports/pdf-model-renderer.ts`:
@@ -222,11 +271,11 @@
     }
     ```
 
-  - `domain/pdf-artifact.ts`: add `pdf_render_failed` to the causes and to the log codes, and map it to
-    `{ code: "store_unavailable", logCode: "pdf_render_failed" }`.
-  - `rendering/pdf-render-failure.ts`: `pdfRenderFailure(error: unknown): never` — a `PdfProcessError`
-    maps by its code, an `Error` whose message is `pdf_model_invalid` maps to `pdf_invalid_model`, and
-    anything else is rethrown as it came.
+  - `domain/pdf-artifact.ts`: add `pdf_render_failed` and `pdf_renderer_unavailable` to the causes and to
+    the log codes, both mapped to `{ code: "store_unavailable", logCode: <their own> }`.
+  - `rendering/pdf-render-failure.ts`: `pdfRenderFailure(error: unknown): never` — a `PdfCleanupError`
+    maps to `pdf_renderer_unavailable`, any other `PdfProcessError` maps by its code, an `Error` whose
+    message is `pdf_model_invalid` maps to `pdf_invalid_model`, and anything else is rethrown as it came.
   - `rendering/typst-pdf-model-renderer.ts`: `constructor(paths: TypstPdfRuntimePaths, executionMs: number)`
     builds `new TypstInvoicePdfRenderer(paths, { executionMs })`; `render` calls it with no logo
     preparation and wraps every rejection in `pdfRenderFailure`. The adapter reads no environment
@@ -240,12 +289,18 @@
       image, `Max core file size 0 0 bytes`, the four licence files, the two Amiri hashes, pinned
       `typst 0.15.1` and `qpdf 12.3.2`, one synthetic render through `/app/assets/invoice-pdf/render.mjs`,
       `%PDF-`, at most 5 MiB, one ordered page and embedded fonts — with the model imported from the deployed
-      workspace package instead of the API's `dist`.
+      workspace package by **absolute path**
+      (`/app/node_modules/@eyadex/invoice-pdf/dist/index.js`), because a bare specifier inside the mounted
+      `/check` directory never resolves `/app/node_modules`. Add one case that proves the child's deadline is
+      total and not per stage: point `config.typst` at a wrapper that sleeps past the remaining budget and
+      exits 0, and require the render to fail inside the bound.
 - [ ] **Step 2: Build and confirm the check fails on the current image.**
       `docker build -f apps/worker/Dockerfile -t eyadex-worker:ci .` then run the check.
 - [ ] **Step 3: Implement.**
-  - `apps/worker/Dockerfile`: a `pdf-tools` stage identical in recipe to the API's (pinned
-    `node:24-alpine@sha256:44fce696…`, `TARGETARCH=amd64` gate, `build-native.sh`); the runtime stage adds
+  - `apps/worker/Dockerfile`: a `pdf-tools` stage identical in recipe to the API's, and **all three**
+    stages (`pdf-tools`, `build`, `runtime`) pinned to
+    `node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f` — the API pins
+    all three for the same reason ("Native ABI matches the runtime base"). The runtime stage adds
     `libstdc++ libcrypto3 zlib libjpeg-turbo tini`, `/pdf-root` (mode 555), the four binaries,
     `libqpdf.so*`, the licences, `apps/api/assets/invoice-pdf/*.mjs` and `apps/api/assets/fonts` under
     `/app/assets`, the `sha256sum -c SHA256SUMS` step, and
@@ -255,29 +310,38 @@
   - `.github/workflows/ci.yml`: the `worker-image` job gains the arm64 rejection
     (`--target pdf-tools --build-arg TARGETARCH=arm64` must print
     `invoice_pdf_unsupported_architecture`) and the two in-image runs
-    (`pdf-fonts.test.mjs` and `pdf-worker-toolchain.mjs`, both `--network none --read-only`).
+    (`pdf-fonts.test.mjs` and `pdf-worker-toolchain.mjs`, both `--network none --read-only`, the second
+    with `--cap-drop ALL --security-opt no-new-privileges` and `--conditions=eyadex-runtime`).
 - [ ] **Step 4: Re-run and commit.** `feat(worker): package the PDF toolchain in the worker image`.
 
 ## Task 5 — records, full verification and the draft PR
 
 - [ ] **Step 1: Records.**
-  - `docs/adr/0039-worker-pdf-toolchain-assets.md`: context (the worker's render needs the same pinned
-    native toolchain and fonts), decision (the worker image consumes the API-owned asset files from the
-    same repository paths; the recipe stays in `build-native.sh`; the launcher entrypoint is mandatory
-    because `assertPdfDumpPolicy` fails closed without it), consequences (two images build the same
-    recipe; a change to an asset lands in both; the worker still renders no logo in this slice).
-  - `docs/adr/0037-bilingual-server-pdf.md`: an amendment section pointing at ADR-0039 for the worker
-    image and at ADR-0038 for the 60 s job bound; the API's own 5 s default and its asset ownership are
-    unchanged.
-  - `CLAUDE.architecture.md`: the worker owns its render-input reads and its renderer adapter; the
-    native/template assets stay API-owned files that the worker image copies.
-  - `docs/specs/finance-f1-pdf-design.md` §4: the worker bound (30 s render inside the 60 s job
-    deadline) and the ledger's storage key (`clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>`), which
-    supersedes the `invoices/<clinic>/<invoice>/v<version>.pdf` sketch.
+  - `docs/adr/0039-worker-pdf-renderer-and-toolchain.md`: context, decision and consequences for (a) the
+    worker image consuming the API-owned asset files from the same repository paths, with the recipe in
+    `build-native.sh` and the launcher entrypoint mandatory because `assertPdfDumpPolicy` fails closed
+    without it; (b) the worker owning its render-input reads, including the direct `patients` read of
+    `full_name` only, why the API's reader and `InvoicePdfDocument` are not reused (no cross-app import),
+    and the duplication risk — the SQL mapping is duplicated, the model shape is not, because
+    `invoicePdfModel` stays the single source; (c) the 30 s render bound inside the 60 s job deadline and
+    the 60 s runtime ceiling with the 5 s API default.
+  - `docs/adr/0037-bilingual-server-pdf.md`: an amendment pointing at ADR-0039 for the worker image and the
+    worker reads, and at ADR-0038 for the 60 s job bound; the API's own 5 s default and its asset
+    ownership are unchanged.
+  - `CLAUDE.architecture.md`: amend §2's sentence (the API retains tenant reads and the Typst adapter)
+    rather than appending — the worker now owns its render-input reads and its renderer adapter, and the
+    new `rendering/` folder is part of the module shape.
+  - `docs/specs/finance-f1-pdf-design.md` §4: the worker bound, the **mechanism** (a per-clinic poller over
+    `invoice_pdf_jobs` admitted by `RequestInvoicePdf`, not an outbox event) and the ledger's storage key
+    (`clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>`), which supersedes the
+    `invoices/<clinic>/<invoice>/v<version>.pdf` sketch.
 - [ ] **Step 2: Full verification.** `pnpm --filter @eyadex/worker typecheck | lint | test | test:db | build`,
       `pnpm --filter @eyadex/invoice-pdf typecheck | lint | test | build`,
       `pnpm --filter @eyadex/api typecheck | lint | test`, Prettier on the changed files, `git diff --check`,
-      and a diff scope check: no `db/sql`, no `main.ts`, no lockfile entry beyond the workspace dependency.
+      a diff scope check (no `db/sql`, no `main.ts`, no lockfile entry beyond the workspace dependency) — and
+      the two Linux paths CI owns: build the API image and run its `pdf-fonts.test.mjs` and
+      `pdf-toolchain.mjs` in-image, and run the `pdf-reproduction` container steps, because Task 1 changes the
+      very files those jobs execute.
 - [ ] **Step 3: Guards.** Run `clean-code-guard` and `test-guard` over the changed code; fix every
       blocking finding and re-run the affected gates.
 - [ ] **Step 4: Commit and deliver.** `docs(pdf): record the worker renderer slice`, then a draft PR
@@ -285,20 +349,55 @@
 
 ## Open items for later slices
 
-1. **The logo.** P4b-2 renders without it. P4b-3 needs a worker medical-blob source, the 1 MiB and
-   magic-byte validation, and the private per-render `--root` with single-owner disposal that
-   `apps/api/src/modules/billing/rendering/pdf-logo-file.ts` implements.
-2. **The poller's concurrency against the renderer's own bound.** One `TypstInvoicePdfRenderer` admits
-   two pipelines; the job ledger admits 100 globally and 10 per clinic. P4b-3 must pick the number of
-   renderer instances and prove the image's memory holds it.
-3. **A poisoned renderer instance.** `PdfCleanupError` and an unconfirmed process-group exit make an
-   instance refuse all further work; P4b-3 must recreate it and must not treat that as a job failure.
-4. **A render cannot be aborted.** `MemoryPdfProcess.runPrepared` takes no `AbortSignal`, so a lost
-   lease during a render only shows up at publication, where the post-lock recheck refuses it.
-5. **The 30 s render bound is a slice decision, not an ADR number.** ADR-0038 fixes the 60 s job bound;
-   the 30 s render bound and the 60 s runtime ceiling are recorded here and in ADR-0039.
-6. **The API's effective bound is asserted nowhere.** The API adapter passes no limits and therefore
-   keeps 5 s, and Task 1's package spec proves the default — but no API-level test pins the adapter's own
-   bound. A future API slice should.
-7. **The model builder rejects more than 50 lines and blank patient names.** Those are `invalid_model`
-   (terminal) for the worker; the admission path in the API is what should refuse them earlier.
+1. **The logo.** P4b-2 renders without it, and `INVOICE_PDFS_ENABLED` must not be enabled anywhere before
+   it exists. P4b-3 needs a worker medical-blob source, the 1 MiB and magic-byte validation, the private
+   per-render `--root` with single-owner disposal that
+   `apps/api/src/modules/billing/rendering/pdf-logo-file.ts` implements, and a widening of
+   `PdfModelRenderer.render` with `prepareLogo?: PreparePdfLogo`.
+2. **A poisoned renderer instance.** `pdf_renderer_unavailable` tells P4b-3 to recreate the instance, but
+   the job still records a retryable `store_unavailable`: the ledger has no pause state and no migration
+   is allowed.
+3. **A render cannot be aborted.** `MemoryPdfProcess.runPrepared` takes no `AbortSignal`, so a lost lease
+   during a render only shows up at publication, where the post-lock recheck refuses it. `SHUTDOWN_TIMEOUT_MS`
+   in `worker.ts` is 30 000 ms — equal to the render bound — so P4b-3 must reconcile graceful shutdown with
+   an uncancellable render.
+4. **In-flight renders per instance.** One renderer admits two pipelines and queues two for at most 2 s;
+   P4b-3 must cap its in-flight renders to two per instance or every extra job becomes a spurious `pdf_busy`.
+5. **A `stale` answer on a running job has no write.** `PdfJobStore` has no `running → superseded` method and
+   `PDF_FAILURE_CODES` excludes `superseded`, although `invoice_pdf_job_guard` allows the transition;
+   P4b-3 needs a fenced write before it can retire such a job.
+6. **The upload is not bounded by the render bound.** `S3PdfBlobStore.put` uses a 300 s timeout unless the
+   caller passes its own `AbortSignal`; P4b-3 must pass one bounded by `deadline_at`.
+7. **New log codes and raw database errors.** `pdf_render_failed` and `pdf_renderer_unavailable` join P4b-1
+   open item 9 (the worker log-event allowlist), and `PgPdfRenderInputs` surfaces raw driver errors that
+   P4b-3 must wrap in `PdfCauseError("pdf_db_unavailable")` (open item 14).
+8. **The 30 s render bound is a slice decision, not an ADR number.** ADR-0038 fixes the 60 s job bound; the
+   30 s render bound and the 60 s runtime ceiling are recorded here and in ADR-0039.
+9. **The API's effective bound is pinned by Task 1's spec**, through the argv expectation in
+   `typst-invoice-pdf.spec.ts`; no API-level test asserts the adapter's own constructor limit.
+10. **The model builder rejects more than 50 lines and blank patient names.** Those are `invalid_model`
+    (terminal) for the worker; the admission path in the API is what should refuse them earlier.
+
+## Plan review outcomes
+
+Two independent reviews of this plan ran (a read-only Antigravity Carbon run and an independent MiniMax M4
+verifier); both answered `changes required`. Every finding was applied to the plan above.
+
+| #   | Finding                                                                                                                                                              | Sev | Applied as                                                                                                                                                     |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `pdf_size_limit` is unreachable in production: `render.mjs` caps its own PDF steps at `maxBuffer = 5 MiB`, so an oversize document dies inside the child with exit 1 | P1  | `render.mjs` takes `outputBytes`, raises the hard cap, checks the produced bytes and exits with the sentinel code 3; the renderer maps it to `pdf_size_limit`. |
+| 2   | The reader checked only `invoices.version`, ignoring the three guarded display revisions in `render_revision`                                                        | P1  | `read()` takes `renderRevision`; the statement filters on the three revisions; three new spec cases.                                                           |
+| 3   | Two statements in one `READ COMMITTED` transaction can tear totals against lines                                                                                     | P1  | One statement with a `jsonb_agg` subquery for the ordered active lines.                                                                                        |
+| 4   | The API spec `typst-invoice-pdf.spec.ts` asserts the exact argv JSON and breaks when `executionMs` is added                                                          | P1  | The file is now an allowed API-side edit; the expectation gains `executionMs: 5000` and `outputBytes: 5_242_880`, which pins the API adapter's bound.          |
+| 5   | `PdfCleanupError` was mapped to a job failure while open item 3 said a poisoned instance must not be one                                                             | P1  | `PdfCleanupError` (now also raised for an already-unavailable instance) maps to the distinct `pdf_renderer_unavailable` cause; open item 2 states the trade.   |
+| 6   | The worker's `build` and `runtime` stages stayed on a floating tag while `pdf-tools` was pinned                                                                      | P1  | All three stages pin the same digest.                                                                                                                          |
+| 7   | Task 5's verification never ran the two Linux jobs that execute the changed files                                                                                    | P1  | Step 2 now builds the API image, runs its two in-image checks and runs the `pdf-reproduction` container steps.                                                 |
+| 8   | The ownership move (worker reads, direct `patients` read, a second invoice mapper) needed an ADR, not a one-line architecture note                                   | P1  | ADR-0039 records it; `CLAUDE.architecture.md` §2 is amended in place.                                                                                          |
+| 9   | The "no locks" assertion read `pg_locks` after the transaction had already committed                                                                                 | P1  | Replaced by a second connection holding an uncommitted `FOR UPDATE` while `read()` completes, plus `withTenant` called exactly once.                           |
+| 10  | The adapter spec never proved `executionMs` reaches the runtime renderer                                                                                             | P1  | The spec asserts the forwarding, the `0`/`60_001` construction refusals and the absent logo callback.                                                          |
+| 11  | The package spec's 5 s case exceeds Vitest's own 5 s timeout, and its boundary cases were thin                                                                       | P1  | The case carries `{ timeout: 15_000 }`; the spec asserts `limits`, all four ceiling boundaries, and the exact `outputBytes` edge.                              |
+| 12  | No task edited `apps/worker/package.json` or the lockfile, and Task 1 did not rebuild the package's `dist`                                                           | P1  | Task 2 opens with the dependency, `"files": ["dist"]` and the lockfile; Task 1 Step 4 builds the package.                                                      |
+| 13  | The image check's bare package import cannot resolve from the mounted `/check` directory, and the bundle would ship `src`                                            | P1  | The import is the absolute deployed path; `"files": ["dist"]` keeps the bundle source-free.                                                                    |
+| 14  | `render.mjs` silently fell back to 5 s for a present-but-invalid `executionMs`                                                                                       | P2  | A present-but-invalid value is a fatal configuration error (exit 4).                                                                                           |
+| 15  | Three P4b-3 obligations were missing from the open items (a `stale` job has no write, shutdown versus an uncancellable render, log codes and raw database errors)    | P2  | Open items 3, 5, 6 and 7.                                                                                                                                      |
+| 16  | The 30 s bound does not bound the upload, and the plan cited a stale line count                                                                                      | P2  | Open item 6; the fixture line count is 262.                                                                                                                    |
