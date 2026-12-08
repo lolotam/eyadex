@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InvoicePdfModel } from "../index.ts";
-import { MemoryPdfProcess } from "./pdf-process.ts";
+import { MemoryPdfProcess, PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
 import { TypstInvoicePdfRenderer } from "./typst-invoice-pdf.ts";
 
 const policy = vi.hoisted(() => ({ assert: vi.fn() }));
@@ -68,6 +68,8 @@ describe("shared Typst orchestration", () => {
         qpdf: paths.qpdf,
         fonts: paths.fonts,
         root: "/private",
+        executionMs: 5000,
+        outputBytes: 5_242_880,
         logoFile: "logo.png",
       }),
     ]);
@@ -105,5 +107,53 @@ describe("shared Typst orchestration", () => {
       "pdf_busy",
     );
     expect(logo).not.toHaveBeenCalled();
+  });
+
+  it("forwards the constructor limits into the child contract", async () => {
+    let prepare: Parameters<MemoryPdfProcess["runPrepared"]>[0] | undefined;
+    vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (callback) => {
+      prepare = callback;
+      return new Uint8Array();
+    });
+    await new TypstInvoicePdfRenderer(paths, { executionMs: 30_000 }).render(model);
+    const job = await prepare!();
+    expect(job.args).toEqual([
+      paths.script,
+      JSON.stringify({
+        typst: paths.typst,
+        qpdf: paths.qpdf,
+        fonts: paths.fonts,
+        root: paths.root,
+        executionMs: 30_000,
+        outputBytes: 5_242_880,
+      }),
+    ]);
+  });
+
+  it("names the child's own oversize sentinel as a size limit", async () => {
+    vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockRejectedValue(
+      new PdfProcessError("pdf_render_failed", 21),
+    );
+    await expect(new TypstInvoicePdfRenderer(paths).render(model)).rejects.toMatchObject({
+      code: "pdf_size_limit",
+      exitCode: 21,
+    });
+  });
+
+  it("leaves every other process rejection unchanged", async () => {
+    const runPrepared = vi.spyOn(MemoryPdfProcess.prototype, "runPrepared");
+    for (const rejection of [
+      new PdfProcessError("pdf_busy"),
+      new PdfProcessError("pdf_busy", 21),
+      new PdfProcessError("pdf_render_failed"),
+      new PdfProcessError("pdf_render_failed", 1),
+      new PdfProcessError("pdf_render_failed", 3),
+      new PdfProcessError("pdf_render_failed", 4),
+      new PdfCleanupError(),
+      new PdfProcessError("pdf_size_limit"),
+    ]) {
+      runPrepared.mockRejectedValue(rejection);
+      await expect(new TypstInvoicePdfRenderer(paths).render(model)).rejects.toBe(rejection);
+    }
   });
 });

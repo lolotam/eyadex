@@ -4,6 +4,7 @@ import { PDF_FAILURE_CODES } from "./pdf-job-failure.ts";
 import {
   PDF_ARTIFACT_MAX_PLAIN_BYTES,
   PDF_FAILURE_CAUSES,
+  PDF_FAILURE_LOG_CODES,
   PdfCauseError,
   isPdfStorageKey,
   pdfArtifactByteLength,
@@ -71,7 +72,7 @@ describe("pdfArtifactByteLength", () => {
 });
 
 describe("pdf failure mapping", () => {
-  it.each([
+  const CASES = [
     ["pdf_busy", "store_unavailable", null],
     ["pdf_store_unavailable", "store_unavailable", null],
     ["pdf_store_rejected", "store_unavailable", "pdf_store_rejected"],
@@ -82,8 +83,21 @@ describe("pdf failure mapping", () => {
     ["pdf_invalid_model", "invalid_model", null],
     ["pdf_size_limit", "size_limit", null],
     ["pdf_cancelled", "cancelled", null],
-  ] as const)("maps %s to %s with log code %s", (cause, code, logCode) => {
+    ["pdf_render_failed", "store_unavailable", "pdf_render_failed"],
+    ["pdf_renderer_unavailable", "store_unavailable", "pdf_renderer_unavailable"],
+  ] as const;
+
+  it.each(CASES)("maps %s to %s with log code %s", (cause, code, logCode) => {
     expect(pdfFailureMapping(cause)).toEqual({ code, logCode });
+  });
+
+  it("pins the table to the cause list, so a new cause cannot skip its mapping", () => {
+    expect(CASES.map(([cause]) => cause)).toEqual(PDF_FAILURE_CAUSES);
+  });
+
+  it("pins the log-code list to the mapped codes plus the unmapped fallback", () => {
+    const mapped = CASES.map(([, , logCode]) => logCode).filter((logCode) => logCode !== null);
+    expect([...mapped, "pdf_failure_unmapped"].sort()).toEqual([...PDF_FAILURE_LOG_CODES].sort());
   });
 
   it("keeps every mapped code inside the public catalogue", () => {

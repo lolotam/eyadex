@@ -4,7 +4,7 @@ import { pdfProcessGroupGone } from "./pdf-process-group.ts";
 /** Fixed errors never include document bytes, child stderr, paths or native exception text. */
 export class PdfProcessError extends Error {
   constructor(
-    readonly code: "pdf_busy" | "pdf_render_failed",
+    readonly code: "pdf_busy" | "pdf_render_failed" | "pdf_size_limit",
     readonly exitCode?: number,
   ) {
     super(code);
@@ -19,14 +19,30 @@ export class PdfCleanupError extends PdfProcessError {
   }
 }
 
-type Limits = { executionMs: number; queueMs: number; outputBytes: number; cleanupMs: number };
-const maximum: Limits = {
+/** The effective bounds of one process; a caller may only stay at or below the ceiling. */
+export type PdfProcessLimits = {
+  readonly executionMs: number;
+  readonly queueMs: number;
+  readonly outputBytes: number;
+  readonly cleanupMs: number;
+};
+const defaults: PdfProcessLimits = {
   executionMs: 5000,
   queueMs: 2000,
   outputBytes: 5 * 1024 * 1024,
   cleanupMs: 1000,
 };
-type Waiter = { grant: () => void; refuse: () => void; timer: ReturnType<typeof setTimeout> };
+const ceiling: PdfProcessLimits = {
+  executionMs: 60_000,
+  queueMs: 2000,
+  outputBytes: 5 * 1024 * 1024,
+  cleanupMs: 1000,
+};
+type Waiter = {
+  grant: () => void;
+  refuse: (error: PdfProcessError) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
 type PreparedPdfProcess = {
   binary: string;
   args: readonly string[];
@@ -39,15 +55,20 @@ export class MemoryPdfProcess {
   private active = 0;
   private unavailable = false;
   private readonly queue: Waiter[] = [];
-  private readonly limits: Limits;
+  readonly limits: PdfProcessLimits;
 
-  constructor(limits: Partial<Limits> = {}) {
-    this.limits = { ...maximum, ...limits };
-    for (const key of Object.keys(maximum) as (keyof Limits)[]) {
+  constructor(limits: Partial<PdfProcessLimits> = {}) {
+    // A frozen copy: the constructor validates these bounds, so no later write may bypass them.
+    // An explicitly undefined key keeps its default instead of failing the merge.
+    const requested = Object.fromEntries(
+      Object.entries(limits).filter(([, value]) => value !== undefined),
+    ) as Partial<PdfProcessLimits>;
+    this.limits = Object.freeze({ ...defaults, ...requested });
+    for (const key of Object.keys(ceiling) as (keyof PdfProcessLimits)[]) {
       if (
         !Number.isInteger(this.limits[key]) ||
         this.limits[key] < 1 ||
-        this.limits[key] > maximum[key]
+        this.limits[key] > ceiling[key]
       ) {
         throw new PdfProcessError("pdf_render_failed");
       }
@@ -90,8 +111,11 @@ export class MemoryPdfProcess {
       if (dispose) await this.disposeWithinDeadline(dispose);
     } catch {
       this.unavailable = true;
-      failed = true;
-      failure = new PdfProcessError("pdf_render_failed");
+      // A size overflow or a sentinel exit stays classified: retrying it can never succeed.
+      if (!failed) {
+        failed = true;
+        failure = new PdfCleanupError();
+      }
     } finally {
       this.release();
     }
@@ -110,7 +134,7 @@ export class MemoryPdfProcess {
         void pending
           .then((late) => late.dispose && this.disposeWithinDeadline(late.dispose))
           .catch(() => undefined);
-        reject(new PdfProcessError("pdf_render_failed"));
+        reject(new PdfCleanupError());
       }, this.limits.executionMs);
     });
     try {
@@ -136,7 +160,7 @@ export class MemoryPdfProcess {
   }
 
   private acquire(): Promise<void> {
-    if (this.unavailable) return Promise.reject(new PdfProcessError("pdf_render_failed"));
+    if (this.unavailable) return Promise.reject(new PdfCleanupError());
     if (this.active < 2) {
       this.active++;
       return Promise.resolve();
@@ -146,7 +170,7 @@ export class MemoryPdfProcess {
     return new Promise((resolve, reject) => {
       const waiter: Waiter = {
         grant: resolve,
-        refuse: () => reject(new PdfProcessError("pdf_render_failed")),
+        refuse: (error) => reject(error),
         timer: setTimeout(() => {
           const index = this.queue.indexOf(waiter);
           if (index !== -1) this.queue.splice(index, 1);
@@ -158,11 +182,13 @@ export class MemoryPdfProcess {
   }
 
   private release(): void {
+    // Accounting only: a sibling pipeline that poisoned the instance must not turn
+    // this call's own outcome into a refusal.
     if (this.unavailable) {
       this.active--;
       for (const waiter of this.queue.splice(0)) {
         clearTimeout(waiter.timer);
-        waiter.refuse();
+        waiter.refuse(new PdfCleanupError());
       }
       return;
     }
@@ -192,6 +218,7 @@ export class MemoryPdfProcess {
       const chunks: Buffer[] = [];
       let size = 0;
       let failed = false;
+      let overflow = false;
       const terminateGroup = () => {
         if (child.pid === undefined) return;
         try {
@@ -214,8 +241,10 @@ export class MemoryPdfProcess {
       child.stdout.on("data", (chunk: Buffer) => {
         if (failed) return;
         size += chunk.length;
-        if (size > this.limits.outputBytes) stop();
-        else chunks.push(chunk);
+        if (size > this.limits.outputBytes) {
+          overflow = true;
+          stop();
+        } else chunks.push(chunk);
       });
       child.once("close", (code) => {
         clearTimeout(timer);
@@ -229,9 +258,20 @@ export class MemoryPdfProcess {
         void cleanup.then((gone) => {
           // A collector/init that does not reap must not permit more native work.
           if (!gone) this.unavailable = true;
-          if (failed || code !== 0 || this.unavailable) {
+          // This pipeline's own outcome decides: a sibling that poisoned the instance
+          // must not reject a render this pipeline completed and reaped itself.
+          if (failed || code !== 0) {
             chunks.length = 0;
-            reject(new PdfProcessError("pdf_render_failed", code ?? undefined));
+            // An oversize document stays terminal even when its group exit is unconfirmed.
+            reject(
+              new PdfProcessError(
+                overflow ? "pdf_size_limit" : "pdf_render_failed",
+                code ?? undefined,
+              ),
+            );
+          } else if (!gone) {
+            chunks.length = 0;
+            reject(new PdfCleanupError());
           } else resolve(Buffer.concat(chunks, size));
         });
       });

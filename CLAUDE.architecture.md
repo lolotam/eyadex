@@ -97,10 +97,15 @@ The workspace is pnpm + Turborepo (`pnpm-workspace.yaml`, `turbo.json`); `pnpm t
 The root `@eyadex/invoice-pdf` entrypoint owns only the pure model and depends on contracts.
 It never loads Node process or filesystem modules. The explicit `@eyadex/invoice-pdf/runtime`
 subpath owns bounded subprocess execution, process-group cleanup and dump-policy checks.
-Neither entrypoint imports API code. The API retains tenant reads, authorization, model input
-composition, logo validation/temporary-file ownership, the Typst adapter and native assets.
-Its old model and process modules remain compatibility re-exports with identical class identity.
-The worker is not wired to either entrypoint in this slice.
+Neither entrypoint imports API code. The API retains its own tenant reads, authorization, model input
+composition, logo validation/temporary-file ownership, the Typst adapter and the native assets. Its old
+model and process modules remain compatibility re-exports with identical class identity. Since P4b-2 the
+worker owns its own render-input reads — one `withTenant` statement as `eyadex_app` in
+`apps/worker/src/invoice-pdfs/persistence/` — and its own renderer adapter in
+`apps/worker/src/invoice-pdfs/rendering/`, which consumes the runtime subpath and the API-owned asset
+files from the same repository paths (ADR-0039); it reuses neither the API reader nor
+`InvoicePdfDocument`, because a cross-app import is not allowed. Nothing is wired at the worker's
+composition root yet: that is P4b-3.
 
 ### 2.1 Backend module shape — identical in every module
 
