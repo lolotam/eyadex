@@ -60,7 +60,7 @@ expects seekable input; writing a patient PDF to disk to satisfy it would violat
   synchronous API path. Otherwise use the versioned worker path of the PDF design §4, in a separate
   reviewed slice with its own storage/access tests. Developer timing does not choose placement.
 
-## Pure model ownership (P2b)
+## Model and runtime ownership (P2b)
 
 The root `@eyadex/invoice-pdf` entrypoint owns the pure invoice model builder, header/model
 types and deterministic formatting. It depends only on contracts and never loads process or
