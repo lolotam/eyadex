@@ -21,7 +21,7 @@ describe("shared Typst orchestration", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(Object.keys(paths))("refuses relative %s before logo consumption", (key) => {
+  it.each(Object.keys(paths))("refuses a relative %s path at construction", (key) => {
     expect(() => new TypstInvoicePdfRenderer({ ...paths, [key]: "relative" })).toThrow(
       "pdf_render_failed",
     );

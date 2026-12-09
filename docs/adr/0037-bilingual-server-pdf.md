@@ -67,14 +67,23 @@ types and deterministic formatting. It depends only on contracts and never loads
 filesystem modules. The explicit `@eyadex/invoice-pdf/runtime` subpath owns the existing bounded
 subprocess mechanics, process-group cleanup and dump-policy refusal. Neither imports API code.
 Tenant reads, authorization, input composition, logo validation and temporary-logo ownership,
-the Typst adapter and native/template assets remain in the API. Old API model/process paths
-are compatibility re-exports, preserving `PdfProcessError` and `PdfCleanupError` identity.
+the `render.mjs` script resolution and native/template assets remain in the API. Old API
+model/process paths are compatibility re-exports, preserving `PdfProcessError` and
+`PdfCleanupError` identity.
 This extraction changes no limits, admission, cleanup, failure semantics, fields or arithmetic.
 
 The API dependency closure includes this internal package under `eyadex-runtime`; existing
 Docker workspace build/deploy discovery includes it without new COPY rules. No worker wiring
 or PDF activation is introduced. Native validation, staging, performance and activation HOLD
 remain independent release gates; pure package validation need not wait for native benchmarks.
+
+## Typst orchestration ownership (P2d)
+
+`@eyadex/invoice-pdf/runtime` also owns Typst model rendering orchestration with trusted
+deployment paths and a lazy, single-owner prepared-logo handle. The API adapter resolves its own
+`render.mjs` and retains logo retrieval, validation and temporary-file creation. Native/template
+assets stay API-owned. Root exports remain pure; API/worker activation and performance, crash,
+logo and staging HOLD gates remain unchanged.
 
 ## Consequences
 
@@ -86,11 +95,3 @@ The existing `UnavailableInvoicePdf` remains until the selected correction is re
 production implementation passes its gates. This ADR does not claim successful extraction,
 production PDF availability or staging performance. Receipt sending and a public receipt link are
 outside this decision; receipt PDF access retains `view:payments:*` and its branch/clinic isolation.
-
-
-P2d ownership: `@eyadex/invoice-pdf/runtime` also owns Typst model rendering
-orchestration with trusted deployment paths and a lazy, single-owner prepared-logo
-handle. The API adapter resolves its own `render.mjs` and retains logo retrieval,
-validation and temporary-file creation. Native/template assets stay API-owned.
-Root exports remain pure; API/worker activation and performance, crash, logo and
-staging HOLD gates remain unchanged.
