@@ -5,7 +5,7 @@ import { ApiProvider } from "@/shared/api/api-provider";
 import { getState, resetMockData } from "@/shared/api/mock/mock-test-kit";
 import { ar } from "@/shared/i18n/ar";
 import { I18nProvider } from "@/shared/i18n/i18n-provider";
-import { PersonaProvider } from "@/shared/persona/persona-provider";
+import { PersonaProvider } from "@/shared/persona/persona-session-provider";
 import { BookingProfileDialog } from "./booking-profile-dialog";
 
 beforeEach(() => resetMockData());

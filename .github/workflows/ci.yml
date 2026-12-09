@@ -251,7 +251,7 @@ jobs:
           docker run --rm --network none --read-only --ulimit core=0 \
             --mount "type=bind,source=$RUNNER_TEMP/eyadex-pdf-reproduction,target=/out" \
             eyadex-pdf-reproduction:ci
-      - name: Verify the memory-only renderer and Linux process cleanup
+      - name: Verify the memory-only renderers and Linux process cleanup
         run: |
           mkdir -p node_modules/@eyadex/invoice-pdf
           docker run --rm --init --network none --read-only --cap-drop ALL \
@@ -262,7 +262,8 @@ jobs:
             --entrypoint node eyadex-pdf-reproduction:ci \
             --conditions=eyadex-runtime --experimental-transform-types --test --test-concurrency=1 \
             /workspace/apps/api/src/modules/billing/__tests__/pdf-process-linux.test.mjs \
-            /workspace/apps/api/src/modules/billing/__tests__/typst-runtime-linux.test.mjs
+            /workspace/apps/api/src/modules/billing/__tests__/typst-runtime-linux.test.mjs \
+            /workspace/apps/api/src/modules/billing/__tests__/receipt-pdf-linux.test.mjs
       - name: Preserve synthetic research evidence
         if: always()
         uses: actions/upload-artifact@v4
