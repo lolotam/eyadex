@@ -249,3 +249,5 @@ Report only real defects, ranked by severity. Check first:
 - [ ] Blocking review findings resolved; non-blocking ones answered on their threads and listed
       under **Follow-ups** for one follow-up PR (`CLAUDE.md` §2.1); `roadmap.md` and PRD §5.6
       status updated
+
+PDF ledger ownership: migration 0077 and [ADR-0038](docs/adr/0038-bounded-pdf-job-ledger.md) define tenant RLS, transactional capacity, upload fencing and dispatcher-only retention. Worker wiring and shared migration remain release-gated.
