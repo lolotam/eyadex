@@ -9,7 +9,10 @@ vi.mock("node:fs", () => ({
     path.endsWith("limits") ? "Max core file size 0 0 bytes" : "core",
 }));
 vi.mock("../rendering/pdf-logo-file.ts", () => ({ pdfLogoFile: mocks.logo }));
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  mocks.logo.mockReset();
+});
 
 // The runtime's refusals, payload shape, argv/stdin split and single-owner disposal are covered by
 // packages/invoice-pdf/src/runtime/typst-invoice-pdf.spec.ts. What stays here is what only this
@@ -57,4 +60,25 @@ it("resolves its own render script and wires the API logo helper into the job", 
   expect(Buffer.from(await renderer.render(model, load)).toString()).toBe("synthetic-pdf");
   expect(load).toHaveBeenCalledOnce();
   expect(mocks.logo).toHaveBeenCalledOnce();
+});
+
+it("skips the API logo helper when the caller has no logo", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const load = vi.fn(async () => null);
+  const model = { patientName: "synthetic-document" } as InvoicePdfModel;
+  vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (prepare) => {
+    const job = await prepare();
+    expect(JSON.parse(job.args[1]!)).not.toHaveProperty("logoFile");
+    expect(job.dispose).toBeUndefined();
+    return Buffer.from("synthetic-pdf");
+  });
+  const renderer = new TypstInvoicePdfRenderer({
+    typst: "/typst",
+    qpdf: "/qpdf",
+    fonts: "/fonts",
+    root: "/root",
+  });
+  expect(Buffer.from(await renderer.render(model, load)).toString()).toBe("synthetic-pdf");
+  expect(load).toHaveBeenCalledOnce();
+  expect(mocks.logo).not.toHaveBeenCalled();
 });
