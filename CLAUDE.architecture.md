@@ -86,7 +86,7 @@ packages/db     the only path to PostgreSQL: withTenant/withNewTenant/withNoTena
 packages/auth   Better Auth config (+ two-factor). The ONLY place sessions/passwords are handled
 packages/secrets    the outbox seal + the field cipher + the civil ID blind index (ADR-0028)
 packages/ids    UUID v7 with injected time + entropy
-packages/invoice-pdf  Pure allowlisted invoice PDF model, header/model types and formatting (ADR-0037)
+packages/invoice-pdf  Pure allowlisted invoice PDF model, header/model types and formatting, plus the explicit `runtime` subpath (ADR-0037)
 packages/observability  pino + redaction, request context
 db/sql + db/migrate.sh  PostgreSQL 18, forced RLS: the only way to change a database (ADR-0024)
 ```
