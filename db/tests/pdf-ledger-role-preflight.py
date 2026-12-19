@@ -41,7 +41,12 @@ try:
     for migration in sorted(sql_dir.glob('*.sql')):
         if int(migration.name[:4]) < 77:
             p.run(migration.read_text(encoding='utf-8'), 'eyadex_owner')
+    before_pdf = p.run(p.isolation_sql(), 'eyadex_owner')
+    assert 'RLS isolation tests: all passed (PDF ledger probes SKIPPED:' in before_pdf.stdout, before_pdf.stdout
+    branch_contact = Path(__file__).with_name('branch-contact.sql').read_text(encoding='utf-8')
+    p.run(branch_contact, 'eyadex_owner')
     role_cases('eyadex_pdf_capacity', '0077_invoice_pdf_ledger.sql')
+    p.run(branch_contact, 'eyadex_owner')
     role_cases('eyadex_pdf_retention', '0078_invoice_pdf_retention_clock.sql')
     print('PASS: 16 unsafe role configurations rejected; safe existing roles accepted')
 finally:
