@@ -37,7 +37,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['used_invoice_prefixes','service_provider_prices','invoice_sequences','invoices','invoice_lines','invoice_links',
       'clinic_payment_methods','receipt_sequences','payments','payment_allocations','patient_credits','refunds',
       'refund_sources','cash_closings','branch_cash_drawers','finance_report_exports',
-      'finance_report_export_blobs','finance_report_export_patients','finance_invoice_balances','invoice_pdf_jobs','invoice_pdf_upload_attempts','invoice_pdf_artifacts'] LOOP
+      'finance_report_export_blobs','finance_report_export_patients','finance_invoice_balances'] LOOP
     BEGIN EXECUTE format('SELECT 1 FROM %I LIMIT 1', t); RAISE EXCEPTION 'PLAT-01: platform can read %', t;
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   END LOOP;
@@ -60,4 +60,14 @@ BEGIN
   IF n <> 2 THEN RAISE EXCEPTION 'PLAT: admin audit view shows %, expected 2', n; END IF;
 END $$;
 
+\if :has_pdf_ledger
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['invoice_pdf_jobs','invoice_pdf_upload_attempts','invoice_pdf_artifacts'] LOOP
+    BEGIN EXECUTE format('SELECT 1 FROM %I LIMIT 1', t); RAISE EXCEPTION 'PLAT-01: platform can read %', t;
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  END LOOP;
+END $$;
+\endif
 RESET ROLE;

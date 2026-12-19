@@ -203,7 +203,8 @@ Outer purge predicates recheck state, age and child absence after lock waits. Ol
 expired leases cannot be extended. New two-connection tests cover delayed publication
 and a retention candidate refreshed while deletion waits.
 
-The baseline-placement review remains an explicit release HOLD, not a code change
-that authorizes a shared migration. Project rules require numbered SQL in this PR;
-production execution remains a separate manual owner-approved action. This stack is
-kept draft/unmerged, including any dependent release, until those gates are satisfied.
+At the original local checkpoint, the owner held both merge and shared migration.
+See [ADR-0038](../../adr/0038-bounded-pdf-job-ledger.md) for the current release
+boundary and the [isolation fix plan](2026-12-20-pdf-ledger-isolation.md) for the
+review and verification steps. Production execution remains a separate manual
+owner-approved action.

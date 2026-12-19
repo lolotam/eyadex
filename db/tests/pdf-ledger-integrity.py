@@ -17,8 +17,13 @@ def proof():
     for table in tables:
         assert p.run(f'SELECT count(*) FROM {table}').stdout.strip() == '0'
         for role in ['eyadex_platform','eyadex_auth','eyadex_dispatcher']:
+            # An unrelated missing SELECT grant or RLS refusal can mask a partial write grant.
+            grants = p.run(f"""SELECT has_any_column_privilege('{table}', 'INSERT,UPDATE')
+                              OR has_table_privilege('{table}', 'DELETE')""", role)
+            assert grants.stdout.strip() == 'f', (role, table, grants.stdout)
             for sql in [f'INSERT INTO {table} DEFAULT VALUES', f'UPDATE {table} SET id=id', f'DELETE FROM {table}']:
-                p.run(p.scoped(103,sql), role, False)
+                denied = p.run(p.scoped(103,sql), role, False)
+                assert f'permission denied for table {table}' in denied.stderr, (role, sql, denied.stderr)
     job, upload = str(uuid.uuid4()), str(uuid.uuid4())
     p.run(p.scoped(103, p.insert(103, job=job)))
     p.run(p.scoped(103, f"UPDATE invoice_pdf_jobs SET status='running',attempt=1,fence=1,lease_token=gen_random_uuid(),lease_until=now()+interval '30 seconds',deadline_at=now()+interval '60 seconds' WHERE id='{job}'"))

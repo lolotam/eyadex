@@ -22,6 +22,20 @@ def run(sql, role='eyadex_app', ok=True):
     return p
 
 
+def isolation_sql():
+    # The isolated psql connection reads stdin and cannot resolve host-side include paths.
+    def expanded(path):
+        lines = []
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if line.startswith('\\ir '):
+                lines.append(expanded(path.parent / line[4:]))
+            else:
+                lines.append(line)
+        return '\n'.join(lines) + '\n'
+
+    return expanded(Path(__file__).with_name('rls-isolation.sql'))
+
+
 def uid(n):
     return f'00000000-0000-7000-8000-{n:012x}'
 
