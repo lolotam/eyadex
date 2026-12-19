@@ -194,6 +194,12 @@ Four named pre-tenant / onboarding paths (`db/sql/0014`, `0027`, `0059`), and no
 Grants are the platform-privacy guarantee: `eyadex_platform` has **no** privilege on
 `patients`, and reads audit rows only through a view that excludes `patient_access` entries.
 
+Migrations 0077–0078 and [ADR-0038](docs/adr/0038-bounded-pdf-job-ledger.md) define the invoice
+PDF ledger. Jobs, uploads and artifacts use forced tenant RLS. The shared capacity row stores
+only a count. Triggers enforce admission, upload fencing and retention clocks. Only the dispatcher
+can invoke the tenant-scoped purge at runtime. Production migration and worker activation require
+separate approval.
+
 ## 4. Frontend specifics
 
 - Permission-driven UI: menus and buttons from `can(permission)`, never from role names.
@@ -249,5 +255,3 @@ Report only real defects, ranked by severity. Check first:
 - [ ] Blocking review findings resolved; non-blocking ones answered on their threads and listed
       under **Follow-ups** for one follow-up PR (`CLAUDE.md` §2.1); `roadmap.md` and PRD §5.6
       status updated
-
-PDF ledger ownership: migration 0077 and [ADR-0038](docs/adr/0038-bounded-pdf-job-ledger.md) define tenant RLS, transactional capacity, upload fencing and dispatcher-only retention. Worker wiring and shared migration remain release-gated.
