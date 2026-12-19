@@ -77,6 +77,11 @@ test("actual guarded admission: identity, isolation, coalescing, saturation and 
         owner`UPDATE clinics SET status='active' WHERE id=${c.id}`,
         "subscription_blocked",
       ],
+      [
+        owner`UPDATE clinics SET expires_at=now()-interval '1 day' WHERE id=${c.id}`,
+        owner`UPDATE clinics SET expires_at=now()+interval '1 day' WHERE id=${c.id}`,
+        "subscription_blocked",
+      ],
     ]) {
       await block;
       await assert.rejects(run(), (e) => e.code === code);
@@ -98,6 +103,31 @@ test("actual guarded admission: identity, isolation, coalescing, saturation and 
     const same = await Promise.all(Array.from({ length: 8 }, () => run()));
     assert.equal(new Set(same.map((r) => r.jobId)).size, 1);
     assert.equal(await count(), 1);
+
+    // Keep the invoice and display revisions fixed so only readiness determines reuse.
+    const readyId = same[0].jobId;
+    await db.withTenant(c.id, async (tx) => {
+      await tx.execute(sql`UPDATE invoice_pdf_jobs SET status='running',attempt=1,fence=1,
+        lease_token=${randomUUID()},lease_until=clock_timestamp()+interval '30 seconds',
+        deadline_at=clock_timestamp()+interval '60 seconds' WHERE id=${readyId}`);
+      await tx.execute(sql`UPDATE invoice_pdf_jobs SET status='ready',clinic_slot=NULL,
+        lease_token=NULL,lease_until=NULL,deadline_at=NULL,ready_until=clock_timestamp()+interval '1 hour'
+        WHERE id=${readyId}`);
+    });
+    assert.deepEqual(await run(), { status: "existing", jobId: readyId });
+    assert.equal(await count(), 0);
+    await db.withTenant(c.id, (tx) =>
+      tx.execute(sql`UPDATE invoice_pdf_jobs SET ready_until=clock_timestamp()-interval '1 hour'
+        WHERE id=${readyId}`),
+    );
+    const replacement = await run();
+    assert.equal(replacement.status, "admitted");
+    assert.notEqual(replacement.jobId, readyId);
+    const [expired] =
+      await owner`SELECT status,ready_until FROM invoice_pdf_jobs WHERE clinic_id=${c.id} AND id=${readyId}`;
+    assert.deepEqual(expired, { status: "superseded", ready_until: null });
+    assert.equal(await count(), 1);
+
     for (const query of [
       owner`UPDATE patients SET full_name='changed' WHERE clinic_id=${c.id}`,
       owner`UPDATE branches SET name_en='changed' WHERE clinic_id=${c.id}`,
