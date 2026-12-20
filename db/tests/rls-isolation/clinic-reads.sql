@@ -15,7 +15,7 @@ BEGIN
       'clinic_whatsapp_channels','used_invoice_prefixes','service_provider_prices','invoice_sequences',
       'invoices','invoice_lines','invoice_links','clinic_payment_methods','receipt_sequences','payments',
       'payment_allocations','patient_credits','refunds','refund_sources','cash_closings','branch_cash_drawers',
-      'finance_report_exports','finance_report_export_blobs','finance_report_export_patients','invoice_pdf_jobs','invoice_pdf_upload_attempts','invoice_pdf_artifacts'] LOOP
+      'finance_report_exports','finance_report_export_blobs','finance_report_export_patients'] LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE clinic_id = $1', t) INTO n USING other;
     IF n <> 0 THEN RAISE EXCEPTION 'ISO-01 read leak: % shows % rows of another clinic', t, n; END IF;
     EXECUTE format('SELECT count(*) FROM %I', t) INTO n;

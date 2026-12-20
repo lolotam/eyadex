@@ -3,14 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/shared/i18n/i18n-provider";
 import { ReceiptDetails } from "./receipt-details";
 
-const h = vi.hoisted(() => ({ refetch: vi.fn(), permissions: [] as string[] }));
+const h = vi.hoisted(() => ({
+  refetch: vi.fn(),
+  permissions: [] as string[],
+  branchIds: [] as string[],
+}));
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
 }));
 vi.mock("@/shared/persona/persona-provider", () => ({
   useSession: () => ({
-    session: { permissions: h.permissions, allBranches: false, branchIds: [] },
+    session: { permissions: h.permissions, allBranches: false, branchIds: h.branchIds },
   }),
 }));
 vi.mock("./receipt-pdf-action", () => ({
@@ -44,6 +48,7 @@ vi.mock("./receipt-queries", async (real) => ({
 afterEach(() => {
   cleanup();
   h.permissions = [];
+  h.branchIds = [];
 });
 
 describe("the receipt page", () => {
@@ -70,6 +75,28 @@ describe("the receipt page", () => {
 
   it("does not substitute invoice permission for payment reach", () => {
     h.permissions = ["view:invoices:clinic", "view:payments:branch"];
+    render(
+      <I18nProvider manageDocument={false}>
+        <ReceiptDetails paymentId="x" />
+      </I18nProvider>,
+    );
+    expect(screen.queryByRole("button", { name: /PDF 00000000/ })).toBeNull();
+  });
+
+  it("shows the PDF action on the receipt's own branch for a branch-scoped session", () => {
+    h.permissions = ["view:payments:branch"];
+    h.branchIds = ["00000000-0000-7000-8000-0000000000a0"];
+    render(
+      <I18nProvider manageDocument={false}>
+        <ReceiptDetails paymentId="x" />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("button", { name: /PDF 00000000/ })).toBeTruthy();
+  });
+
+  it("hides the PDF action from a branch-scoped session holding another branch", () => {
+    h.permissions = ["view:payments:branch"];
+    h.branchIds = ["00000000-0000-7000-8000-0000000000b0"];
     render(
       <I18nProvider manageDocument={false}>
         <ReceiptDetails paymentId="x" />

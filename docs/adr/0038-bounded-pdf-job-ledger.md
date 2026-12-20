@@ -1,6 +1,6 @@
 # ADR-0038: Bounded tenant PDF job ledger
 
-Status: accepted for local implementation and review only; release remains HOLD.
+Status: accepted for the ledger design and staging validation. Production migration and activation remain on HOLD.
 Date: 2026-11-07
 Related: ADR-0022 (retention), ADR-0037 (renderer); migrations 0077-0078.
 
@@ -45,7 +45,7 @@ or granting the API direct deletion rights.
   `eyadex_pdf_retention`, with a fixed search path and forced RLS. Only
   `eyadex_dispatcher` can execute it; runtime roles receive no direct DELETE.
   Unknown/published objects are ineligible. Deleted evidence and terminal unreferenced
-  jobs retain the approved seven-day window, with batches of at most 100 deletions.
+  jobs retain the approved seven-day window, with at most 100 deletions per table per call.
   Server triggers stamp job updates, upload terminal age and evidence deletion age;
   caller-supplied backdating cannot shorten the retention period.
 - Match partial tenant-leading indexes to purge cutoff and ordering columns. Use
@@ -54,12 +54,16 @@ or granting the API direct deletion rights.
 - Increment guarded display revisions on current patient-name or clinic/branch
   branding changes. Future publication must combine these with invoice version and
   revalidate access/currentness before delivering a stored result.
+  Migration 0077 replaces existing table-wide runtime UPDATE grants on clinics, branches
+  and patients with grants on the existing columns except `pdf_display_revision`.
+  The grants described in 0053 reflect that earlier baseline. Future writable columns need
+  explicit grants. Existing SELECT and INSERT grants are unchanged.
 
 ## Consequences
 
 The global row intentionally serializes admission changes: an enforceable hard bound
 costs contention. Throughput, crash containment, native performance, maximum-logo and
-staging proof remain independent HOLD gates.
+end-to-end staging proof remain independent HOLD gates.
 
 There is no enqueue, retry scheduler, worker, storage encryption, cleanup executor,
 polling or activation in this slice. Only a separate owner decision can authorize a
@@ -142,14 +146,15 @@ under their existing HOLDs. No migration, worker registration or deployment is i
 artifact publication without changing the ledgers or any production composition. Every
 operation runs as `eyadex_app` through `withTenant`; nothing imports it.
 
-Allocation is an `INSERT … SELECT` from the locked job row, so the database clock owns the
-upload deadline, which is `LEAST(lease_until, deadline_at)`. It is re-entrant inside a live
-window and never re-arms an attempt: `eyadex_app` cannot update `upload_deadline_at`, so a
-repeat call answers from the persisted row — `own_success` with the existing key and deadline
-for `allocated`, `own_success` with the state for `uploaded` or `published` (never upload
-again), and `lost_lease` for a closed window, `unknown`, or a cleaning row. `markUploaded` and
-`markUnknown` are conditional writes on the upload row; a guard raise and any unique violation
-roll the transaction back and reread.
+Allocation locks the job before checking an existing attempt. The database sets the upload
+deadline to `LEAST(lease_until, deadline_at)`. Only a newly inserted allocation (`applied`)
+returns a storage key and permits one PUT. For an existing `allocated` attempt, the reader
+checks the running job, attempt, fence, lease, deadline and upload window after the lock.
+A live match returns `own_success` without the key. A stale job or closed window returns
+`lost_lease`. The same checks apply after a guard or uniqueness error rolls back the insert.
+An `uploaded` or `published` row only confirms the persisted state. Other states return
+`lost_lease`. The conditional `markUploaded` and `markUnknown` writes record evidence even
+if the job was superseded while the PUT was in flight. They cannot authorize publication.
 
 Publication is one transaction: lock the job row, recheck liveness after the lock, lock the
 `uploaded` attempt, insert the `ready` artifact, move the attempt to `published`, and move the
@@ -161,12 +166,16 @@ back and rereads in a new tenant transaction; `own_success` requires the exact p
 attempt, artifact and payload (`cipher_key_version`, `byte_length`) that this call would have
 written.
 
-`S3PdfBlobStore` writes private objects under
+`S3PdfBlobs` writes private objects under
 `clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>` on a bucket that must not be versioned,
 tags them `eyadex-kind=invoice-pdf`, and refuses any other key shape. It reads no environment
 variable; the bucket name and the feature gate belong to the composition root in P4b-3.
 `byte_length` records the plaintext length the domain validates against 1..5 242 880; the
-object store reports the stored length.
+object store reports the stored length. PUT uses `If-None-Match: *` to prevent replacement.
+A source stream error aborts the request. A conflict, timeout or uncertain response never
+proves that this writer stored the object. The future poller must not publish on that basis
+or repeat the PUT. It must preserve the attempt for reconciliation and use a new attempt
+for any subsequent write. Verify conditional PUT support before activating a storage backend.
 
 Real PostgreSQL tests cover allocation, both conditional writes, publication, lock-wait expiry,
 cross-clinic denial, byte bounds and capacity release as the actual `eyadex_app` LOGIN role.
@@ -177,9 +186,20 @@ is included.
 
 ## Release boundary (unchanged)
 
-This draft remains unmerged while its shared-migration HOLD is active. `db/sql` is
-where project rules require reviewed forward-only candidates; their presence is not
-authorization to apply them. Per CLAUDE section 5.1, production migrations are run
-manually by the orchestrator, never by application startup. Any shared baseline run
-containing 0077-0078 requires the owner's separate decision; later dependent releases
-must remain blocked until that decision. This ADR does not grant it.
+The [isolation checks](../specs/invoice-pdf-ledger-isolation.md) support the rollout gap.
+On 0076 the suite explicitly reports skipped PDF checks. After migration, require the
+included result. A skip cannot certify the new baseline.
+
+The owner approves the migration PR after review and CI. Merging changes the baseline
+and triggers application deployment. Application startup never runs migrations.
+The orchestrator runs `db/migrate.sh` separately under CLAUDE §5.1. It applies **all**
+pending files in order. The HOLD is operational and the runner has no skip switch.
+Until the owner approves production application, hold every production baseline run
+that would include 0077–0078, all later migrations and dependent releases.
+
+Before that operation, record a database snapshot receipt, inspect pending files and
+schedule a low-traffic window with bounded lock and statement timeouts. Migration 0077
+validates checks on live tables and holds exclusive locks until its transaction ends.
+On timeout, stop and inspect migration status before deciding whether to retry. Verify
+both files and run the rollback-only isolation suite before any dependent rollout.
+Worker activation and storage provisioning remain separate decisions.

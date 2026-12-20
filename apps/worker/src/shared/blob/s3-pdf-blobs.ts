@@ -86,31 +86,38 @@ export class S3PdfBlobs implements PdfBlobStore {
   ): Promise<void> {
     requireKey(key);
     signal.throwIfAborted();
-    const body = file.ciphertext();
-    const stop = () => {
-      body.destroy();
-    };
-    signal.addEventListener("abort", stop, { once: true });
+    const sourceFailure = new AbortController();
+    const upload = AbortSignal.any([signal, sourceFailure.signal, AbortSignal.timeout(300_000)]);
+    let body: ReturnType<typeof file.ciphertext> | undefined;
+    const stop = () => body?.destroy();
     try {
+      body = file.ciphertext();
+      // A Readable error is not forwarded by pipe(). Abort the in-flight HTTP request too.
+      body.once("error", (error) => sourceFailure.abort(error));
+      upload.throwIfAborted();
+      upload.addEventListener("abort", stop, { once: true });
       await this.#client.send(
         new PutObjectCommand({
           Bucket: this.options.bucket,
           Key: key,
+          IfNoneMatch: "*",
           Body: body,
           ContentLength: file.storedLength,
           ContentType: "application/octet-stream",
           Tagging: "eyadex-kind=invoice-pdf",
         }),
-        { abortSignal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]) },
+        { abortSignal: upload },
       );
+      upload.throwIfAborted();
     } catch (error) {
       // The caller owns the reason it aborted; rethrow that reason so a lease or deadline abort
       // stays distinguishable from an explicit cancellation.
       if (signal.aborted) throw signal.reason ?? error;
-      throw new PdfCauseError(causeOf(error), { cause: error });
+      const cause = sourceFailure.signal.aborted ? sourceFailure.signal.reason : error;
+      throw new PdfCauseError(causeOf(cause), { cause });
     } finally {
-      signal.removeEventListener("abort", stop);
-      body.destroy();
+      upload.removeEventListener("abort", stop);
+      body?.destroy();
     }
   }
 

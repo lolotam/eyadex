@@ -17,10 +17,9 @@ export type ReusablePdfUploadState = Extract<
   "allocated" | "uploaded" | "published"
 >;
 
-/** تخصيص رفع واحد: معرّف المحاولة ومفتاحها الحتمي وموعد إغلاق نافذتها وحالتها. */
+/** بيانات المحاولة المحفوظة. مفتاح الكتابة متاح فقط عند إنشاء محاولة جديدة. */
 export interface PdfUploadAllocation {
   readonly uploadId: string;
-  readonly storageKey: string;
   readonly uploadDeadlineAt: Date;
   readonly state: ReusablePdfUploadState;
 }
@@ -28,13 +27,17 @@ export interface PdfUploadAllocation {
 /**
  * إجابة التخصيص.
  *
- * `applied`: الصف اتكتب في النداء ده. `own_success`: المحاولة دي كانت مخصّصة قبل كده بنفس رقم
- * المحاولة وعدّاد السياج، فالمفتاح والموعد راجعين من الصف الموجود؛ `state` بتفرّق بين محاولة لسه
- * `allocated` — المفتاح والموعد يتعادوا والرفع يحصل — ومحاولة `uploaded` أو `published` — المحاولة
- * عدّت خلاص، فمفيش رفع تاني. `lost_lease`: النافذة مش صالحة — مفيش رفع ومحاولة جديدة لازم تستنى.
+ * `applied` وحدها تسمح برفع واحد. `own_success` تأكيد للحالة المحفوظة من غير مفتاح كتابة،
+ * حتى لو الحالة `allocated` لأن طلب الرفع الأول ممكن يكون لسه شغّال. لو النتيجة مش مؤكدة،
+ * ممنوع تكرار الرفع بنفس المفتاح. `lost_lease` معناها إن المحاولة غير صالحة.
  */
 export type PdfUploadAllocationAnswer =
-  | ({ readonly kind: "applied" | "own_success" } & PdfUploadAllocation)
+  | ({
+      readonly kind: "applied";
+      readonly storageKey: string;
+      readonly state: "allocated";
+    } & PdfUploadAllocation)
+  | ({ readonly kind: "own_success" } & PdfUploadAllocation)
   | { readonly kind: "lost_lease" };
 
 /** ما بيتسجّل مع الأثر المنشور: طول النص الصريح، ومفتاح التشفير اللي الملف اتختم بيه. */
