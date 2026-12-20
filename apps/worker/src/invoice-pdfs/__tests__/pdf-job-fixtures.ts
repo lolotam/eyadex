@@ -17,9 +17,17 @@ export const urls = () => ({
 export const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 export function owner(query: string): string {
-  return execFileSync("psql", [urls().owner, "-v", "ON_ERROR_STOP=1", "-qAt", "-c", query], {
-    encoding: "utf8",
-  }).trim();
+  // Windows can replace Arabic in argv with question marks. Feed UTF-8 over stdin and
+  // keep each fixture batch atomic, including temporary changes to trigger state.
+  return execFileSync(
+    "psql",
+    [urls().owner, "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-1", "-f", "-"],
+    {
+      input: query,
+      env: { ...process.env, PGCLIENTENCODING: "UTF8" },
+      encoding: "utf8",
+    },
+  ).trim();
 }
 
 /**
@@ -108,11 +116,9 @@ export function insertJob(
 }
 
 function rewriteGuarded(clinicId: string, jobId: string, update: string): void {
-  owner(`BEGIN;
-    ALTER TABLE invoice_pdf_jobs DISABLE TRIGGER invoice_pdf_job_guard;
+  owner(`ALTER TABLE invoice_pdf_jobs DISABLE TRIGGER invoice_pdf_job_guard;
     UPDATE invoice_pdf_jobs SET ${update} WHERE clinic_id=${q(clinicId)} AND id=${q(jobId)};
-    ALTER TABLE invoice_pdf_jobs ENABLE TRIGGER invoice_pdf_job_guard;
-    COMMIT`);
+    ALTER TABLE invoice_pdf_jobs ENABLE TRIGGER invoice_pdf_job_guard;`);
 }
 
 export function expireJob(
@@ -224,8 +230,7 @@ export function seedUploadRow(
   const fence = options.fence ?? attempt;
   const state = options.state ?? "allocated";
   const deadline = options.deadlineInSeconds ?? 30;
-  owner(`BEGIN;
-    ALTER TABLE invoice_pdf_upload_attempts DISABLE TRIGGER invoice_pdf_upload_guard;
+  owner(`ALTER TABLE invoice_pdf_upload_attempts DISABLE TRIGGER invoice_pdf_upload_guard;
     INSERT INTO invoice_pdf_upload_attempts (clinic_id,id,job_id,attempt,fence,state,storage_key,
       upload_deadline_at,created_at,updated_at)
     VALUES (${q(clinicId)},${q(uploadId)},${q(jobId)},${attempt},${fence},'allocated',
@@ -235,8 +240,7 @@ export function seedUploadRow(
     UPDATE invoice_pdf_upload_attempts SET state=${q(state)},
       upload_deadline_at=clock_timestamp()+(${deadline}*interval '1 second'),
       writer_stopped_at=CASE WHEN ${q(state)} IN ('deleting','deleted') THEN clock_timestamp() END
-    WHERE clinic_id=${q(clinicId)} AND id=${q(uploadId)};
-    COMMIT`);
+    WHERE clinic_id=${q(clinicId)} AND id=${q(uploadId)};`);
   return uploadId;
 }
 
