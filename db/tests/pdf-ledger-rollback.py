@@ -10,16 +10,6 @@ p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
 
 
-def expanded(path):
-    lines = []
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if line.startswith('\\ir '):
-            lines.append(expanded(path.parent / line[4:]))
-        else:
-            lines.append(line)
-    return '\n'.join(lines) + '\n'
-
-
 def proof():
     # Keep A/B fixture ids unused while filling all committed global slots.
     p.seed(1001, 1103)
@@ -37,10 +27,10 @@ def proof():
         holder.stdin.write("BEGIN; DO $$ BEGIN PERFORM 1 FROM invoice_pdf_capacity FOR UPDATE; END $$;\n\\echo lock-held\n")
         holder.stdin.flush()
         assert holder.stdout.readline().strip() == 'lock-held'
-        pending = pool.submit(p.run, expanded(Path(__file__).with_name('rls-isolation.sql')), 'eyadex_owner')
+        pending = pool.submit(p.run, p.isolation_sql(), 'eyadex_owner')
         # A global-row write would block here; the rollback fixture must finish independently.
         result = pending.result(timeout=15)
-        assert 'RLS isolation tests: all passed' in result.stdout, result.stdout
+        assert 'RLS isolation tests: all passed (PDF ledger probes included)' in result.stdout, result.stdout
     finally:
         if holder.poll() is None:
             holder.stdin.write('ROLLBACK;\n\\q\n');holder.stdin.flush();holder.wait(timeout=10)

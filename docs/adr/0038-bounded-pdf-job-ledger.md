@@ -1,6 +1,6 @@
 # ADR-0038: Bounded tenant PDF job ledger
 
-Status: accepted for local implementation and review only; release remains HOLD.
+Status: accepted for the ledger design and staging validation. Production migration and activation remain on HOLD.
 Date: 2026-11-07
 Related: ADR-0022 (retention), ADR-0037 (renderer); migrations 0077-0078.
 
@@ -45,7 +45,7 @@ or granting the API direct deletion rights.
   `eyadex_pdf_retention`, with a fixed search path and forced RLS. Only
   `eyadex_dispatcher` can execute it; runtime roles receive no direct DELETE.
   Unknown/published objects are ineligible. Deleted evidence and terminal unreferenced
-  jobs retain the approved seven-day window, with batches of at most 100 deletions.
+  jobs retain the approved seven-day window, with at most 100 deletions per table per call.
   Server triggers stamp job updates, upload terminal age and evidence deletion age;
   caller-supplied backdating cannot shorten the retention period.
 - Match partial tenant-leading indexes to purge cutoff and ordering columns. Use
@@ -54,12 +54,16 @@ or granting the API direct deletion rights.
 - Increment guarded display revisions on current patient-name or clinic/branch
   branding changes. Future publication must combine these with invoice version and
   revalidate access/currentness before delivering a stored result.
+  Migration 0077 replaces existing table-wide runtime UPDATE grants on clinics, branches
+  and patients with grants on the existing columns except `pdf_display_revision`.
+  The grants described in 0053 reflect that earlier baseline. Future writable columns need
+  explicit grants. Existing SELECT and INSERT grants are unchanged.
 
 ## Consequences
 
 The global row intentionally serializes admission changes: an enforceable hard bound
 costs contention. Throughput, crash containment, native performance, maximum-logo and
-staging proof remain independent HOLD gates.
+end-to-end staging proof remain independent HOLD gates.
 
 There is no enqueue, retry scheduler, worker, storage encryption, cleanup executor,
 polling or activation in this slice. Only a separate owner decision can authorize a
@@ -177,9 +181,20 @@ is included.
 
 ## Release boundary (unchanged)
 
-This draft remains unmerged while its shared-migration HOLD is active. `db/sql` is
-where project rules require reviewed forward-only candidates; their presence is not
-authorization to apply them. Per CLAUDE section 5.1, production migrations are run
-manually by the orchestrator, never by application startup. Any shared baseline run
-containing 0077-0078 requires the owner's separate decision; later dependent releases
-must remain blocked until that decision. This ADR does not grant it.
+The [isolation checks](../specs/invoice-pdf-ledger-isolation.md) support the rollout gap.
+On 0076 the suite explicitly reports skipped PDF checks. After migration, require the
+included result. A skip cannot certify the new baseline.
+
+The owner approves the migration PR after review and CI. Merging changes the baseline
+and triggers application deployment. Application startup never runs migrations.
+The orchestrator runs `db/migrate.sh` separately under CLAUDE §5.1. It applies **all**
+pending files in order. The HOLD is operational and the runner has no skip switch.
+Until the owner approves production application, hold every production baseline run
+that would include 0077–0078, all later migrations and dependent releases.
+
+Before that operation, record a database snapshot receipt, inspect pending files and
+schedule a low-traffic window with bounded lock and statement timeouts. Migration 0077
+validates checks on live tables and holds exclusive locks until its transaction ends.
+On timeout, stop and inspect migration status before deciding whether to retry. Verify
+both files and run the rollback-only isolation suite before any dependent rollout.
+Worker activation and storage provisioning remain separate decisions.
