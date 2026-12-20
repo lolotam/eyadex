@@ -165,7 +165,7 @@ back and rereads in a new tenant transaction; `own_success` requires the exact p
 attempt, artifact and payload (`cipher_key_version`, `byte_length`) that this call would have
 written.
 
-`S3PdfBlobStore` writes private objects under
+`S3PdfBlobs` writes private objects under
 `clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>` on a bucket that must not be versioned,
 tags them `eyadex-kind=invoice-pdf`, and refuses any other key shape. It reads no environment
 variable; the bucket name and the feature gate belong to the composition root in P4b-3.
