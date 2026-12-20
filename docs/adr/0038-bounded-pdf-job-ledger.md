@@ -140,6 +140,50 @@ Publication/currentness, producers, polling, model loading, rendering, storage,
 encryption, cleanup execution, HTTP responses and activation remain unimplemented and
 under their existing HOLDs. No migration, worker registration or deployment is included.
 
+## P4b-1: disabled artifact storage and publication
+
+`PgPdfArtifactLedger` implements an unregistered worker-side upload-attempt ledger and
+artifact publication without changing the ledgers or any production composition. Every
+operation runs as `eyadex_app` through `withTenant`; nothing imports it.
+
+Allocation locks the job before checking an existing attempt. The database sets the upload
+deadline to `LEAST(lease_until, deadline_at)`. Only a newly inserted allocation (`applied`)
+returns a storage key and permits one PUT. For an existing `allocated` attempt, the reader
+checks the running job, attempt, fence, lease, deadline and upload window after the lock.
+A live match returns `own_success` without the key. A stale job or closed window returns
+`lost_lease`. The same checks apply after a guard or uniqueness error rolls back the insert.
+An `uploaded` or `published` row only confirms the persisted state. Other states return
+`lost_lease`. The conditional `markUploaded` and `markUnknown` writes record evidence even
+if the job was superseded while the PUT was in flight. They cannot authorize publication.
+
+Publication is one transaction: lock the job row, recheck liveness after the lock, lock the
+`uploaded` attempt, insert the `ready` artifact, move the attempt to `published`, and move the
+job to `ready` with `ready_until` equal to the artifact's `expires_at` and every lease column
+cleared. The one-ready constraint and the existing guards force the three rows to move
+together. The job guard does not check the lease clock on `running → ready`, so the adapter
+repeats both clock predicates after the row lock and on the final write. A zero-row step rolls
+back and rereads in a new tenant transaction; `own_success` requires the exact persisted job,
+attempt, artifact and payload (`cipher_key_version`, `byte_length`) that this call would have
+written.
+
+`S3PdfBlobs` writes private objects under
+`clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>` on a bucket that must not be versioned,
+tags them `eyadex-kind=invoice-pdf`, and refuses any other key shape. It reads no environment
+variable; the bucket name and the feature gate belong to the composition root in P4b-3.
+`byte_length` records the plaintext length the domain validates against 1..5 242 880; the
+object store reports the stored length. PUT uses `If-None-Match: *` to prevent replacement.
+A source stream error aborts the request. A conflict, timeout or uncertain response never
+proves that this writer stored the object. The future poller must not publish on that basis
+or repeat the PUT. It must preserve the attempt for reconciliation and use a new attempt
+for any subsequent write. Verify conditional PUT support before activating a storage backend.
+
+Real PostgreSQL tests cover allocation, both conditional writes, publication, lock-wait expiry,
+cross-clinic denial, byte bounds and capacity release as the actual `eyadex_app` LOGIN role.
+
+The renderer, poller, sweeper, producers, HTTP answers, download path and activation remain
+unimplemented and under their existing HOLDs. No migration, worker registration or deployment
+is included.
+
 ## Release boundary (unchanged)
 
 The [isolation checks](../specs/invoice-pdf-ledger-isolation.md) support the rollout gap.
