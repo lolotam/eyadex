@@ -5,7 +5,10 @@ import { PDF_UPLOAD_TRANSITIONS } from "../domain/pdf-publication.ts";
 import type { ReusablePdfUploadState } from "../ports/pdf-artifact-ledger.ts";
 import { PgPdfArtifactLedger } from "../persistence/pg-pdf-artifact-ledger.ts";
 import {
+  holdJobLock,
   insertJob,
+  owner,
+  q,
   readJob,
   readUploadRows,
   retryWaitJob,
@@ -54,6 +57,7 @@ describe("PDF upload allocation", () => {
     const lease = await claim(world, jobId);
     const answer = allocated(await ledger.allocateUpload(fenceOf(lease)));
     expect(answer.kind).toBe("applied");
+    if (answer.kind !== "applied") throw new Error("expected a new allocation");
     expect(answer.state).toBe("allocated");
     const key = `clinic/${world.clinicId}/invoice-pdfs/${jobId}/${answer.uploadId}`;
     expect(answer.storageKey).toBe(key);
@@ -100,7 +104,7 @@ describe("PDF upload allocation", () => {
     expect(readUploadRows(world.clinicId, queued)).toEqual([]);
   });
 
-  it("reuses an allocated row on a repeat allocation and writes nothing", async () => {
+  it("acknowledges a live allocation without returning a second PUT key", async () => {
     const world = seedWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
@@ -108,8 +112,47 @@ describe("PDF upload allocation", () => {
     expect(first.kind).toBe("applied");
     const persisted = readUploadRows(world.clinicId, jobId);
     const second = allocated(await ledger.allocateUpload(fenceOf(lease)));
-    expect(second).toEqual(expectedAllocation(persisted[0]!, "own_success", "allocated"));
+    expect(second).not.toHaveProperty("storageKey");
+    expect(second).toEqual(expectedAllocation(persisted[0]!, "allocated"));
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
+  });
+
+  it.each(["superseded", "expired"] as const)(
+    "refuses an open upload window when the job is %s",
+    async (reason) => {
+      const world = seedWorld();
+      const jobId = insertJob(world);
+      const lease = await claim(world, jobId);
+      const first = allocated(await ledger.allocateUpload(fenceOf(lease)));
+      const before = readUploadRows(world.clinicId, jobId);
+      if (reason === "superseded") {
+        owner(`UPDATE invoice_pdf_jobs SET status='superseded',clinic_slot=NULL,fence=fence+1,
+          lease_token=NULL,lease_until=NULL,deadline_at=NULL,cleanup_due_at=clock_timestamp(),
+          error_code='superseded' WHERE clinic_id=${q(world.clinicId)} AND id=${q(jobId)}`);
+      } else {
+        setLeaseWindow(world.clinicId, jobId, -1, 30);
+      }
+      await expect(ledger.allocateUpload(fenceOf(lease))).resolves.toEqual(LOST);
+      expect(secondsFromDbNow(first.uploadDeadlineAt.toISOString())).toBeGreaterThan(0);
+      expect(readUploadRows(world.clinicId, jobId)).toEqual(before);
+    },
+  );
+
+  it("rechecks the job clock after waiting on a live allocation", async () => {
+    const world = seedWorld();
+    const jobId = insertJob(world);
+    const lease = await claim(world, jobId);
+    const first = allocated(await ledger.allocateUpload(fenceOf(lease)));
+    setLeaseWindow(world.clinicId, jobId, 1, 1);
+    const hold = holdJobLock(world.clinicId, jobId, 3);
+    try {
+      await hold.ready;
+      await expect(ledger.allocateUpload(fenceOf(lease))).resolves.toEqual(LOST);
+      expect(secondsFromDbNow(first.uploadDeadlineAt.toISOString())).toBeGreaterThan(0);
+    } finally {
+      hold.stop();
+      await hold.done.catch(() => undefined);
+    }
   });
 
   it("answers every upload state from the row that already exists", async () => {
@@ -130,7 +173,7 @@ describe("PDF upload allocation", () => {
       const row = persisted[0]!;
       const wanted =
         expected === "own_success"
-          ? expectedAllocation(row, "own_success", state as ReusablePdfUploadState)
+          ? expectedAllocation(row, state as ReusablePdfUploadState)
           : LOST;
       expect(answer).toEqual(wanted);
       expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
@@ -194,7 +237,7 @@ describe("PDF upload allocation", () => {
     expect(answers.map((answer) => answer.kind).sort()).toEqual(["applied", "own_success"]);
     const [a, b] = answers.map(allocated);
     expect(new Set([a?.uploadId, b?.uploadId]).size).toBe(1);
-    expect(new Set([a?.storageKey, b?.storageKey]).size).toBe(1);
+    expect(answers.filter((answer) => "storageKey" in answer)).toHaveLength(1);
     expect(readUploadRows(world.clinicId, jobId)).toHaveLength(1);
   });
 

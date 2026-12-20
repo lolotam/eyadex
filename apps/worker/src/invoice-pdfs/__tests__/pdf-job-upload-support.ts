@@ -57,13 +57,9 @@ export function allocated(answer: PdfUploadAllocationAnswer) {
   return answer;
 }
 
-export function expectedAllocation(
-  row: UploadRow,
-  kind: "applied" | "own_success",
-  state: ReusablePdfUploadState,
-) {
+export function expectedAllocation(row: UploadRow, state: ReusablePdfUploadState) {
   const uploadDeadlineAt = new Date(row.upload_deadline_at);
-  return { kind, uploadId: row.id, storageKey: row.storage_key, uploadDeadlineAt, state };
+  return { kind: "own_success", uploadId: row.id, uploadDeadlineAt, state };
 }
 
 export const APPLIED = { kind: "applied" };

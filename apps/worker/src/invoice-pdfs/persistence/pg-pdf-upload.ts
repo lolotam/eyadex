@@ -60,8 +60,13 @@ export async function allocatePdfUpload(
         FOR UPDATE
         RETURNING ${UPLOAD_COLUMNS}`);
       const row = inserted[0];
-      if (row === undefined) throw new PdfUploadMiss();
-      return { kind: "applied", ...toAllocation(row, "allocated") };
+      if (!row?.window_open) throw new PdfUploadMiss();
+      return {
+        ...toAllocation(row),
+        kind: "applied",
+        state: "allocated",
+        storageKey: row.storage_key,
+      };
     });
   } catch (error) {
     if (!isUploadMiss(error)) throw error;
@@ -108,9 +113,18 @@ async function advanceUploadState(
 }
 
 async function readAttemptRow(tx: Tx, fence: PdfUploadFence): Promise<UploadRow | undefined> {
-  const rows = await tx.execute<UploadRow>(sql`SELECT ${UPLOAD_COLUMNS}
-    FROM invoice_pdf_upload_attempts
-    WHERE clinic_id=${fence.clinicId} AND job_id=${fence.jobId}::uuid AND attempt=${fence.attempt}`);
+  // Serialize with admission and publication. Read the clock after any wait on the job.
+  await tx.execute(sql`SELECT id FROM invoice_pdf_jobs
+    WHERE clinic_id=${fence.clinicId} AND id=${fence.jobId}::uuid FOR UPDATE`);
+  const rows = await tx.execute<UploadRow>(sql`SELECT u.id,u.attempt,u.fence::text,u.state,
+      u.storage_key,u.upload_deadline_at::text,
+      (u.upload_deadline_at>clock_timestamp() AND j.status='running'
+        AND j.attempt=u.attempt AND j.fence=u.fence
+        AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()) AS window_open
+    FROM invoice_pdf_upload_attempts u
+    JOIN invoice_pdf_jobs j ON j.clinic_id=u.clinic_id AND j.id=u.job_id
+    WHERE u.clinic_id=${fence.clinicId} AND u.job_id=${fence.jobId}::uuid
+      AND u.attempt=${fence.attempt}`);
   return rows[0];
 }
 
@@ -150,15 +164,13 @@ function answerFromRow(row: UploadRow, fence: PdfUploadFence): PdfUploadAllocati
   const state = reusableState(row);
   return state === undefined
     ? { kind: "lost_lease" }
-    : { kind: "own_success", ...toAllocation(row, state) };
+    : { kind: "own_success", ...toAllocation(row), state };
 }
 
-function toAllocation(row: UploadRow, state: ReusablePdfUploadState): PdfUploadAllocation {
+function toAllocation(row: UploadRow): Omit<PdfUploadAllocation, "state"> {
   return {
     uploadId: row.id,
-    storageKey: row.storage_key,
     uploadDeadlineAt: new Date(row.upload_deadline_at),
-    state,
   };
 }
 

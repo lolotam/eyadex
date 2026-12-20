@@ -112,7 +112,7 @@
 
   - allocation succeeds for a live lease and stores `state='allocated'` with the deterministic key;
   - allocation is refused for a stale `attempt`, a stale `fence`, an expired `lease_until` and a job that is not `running`;
-  - a second allocation for the same attempt returns the existing `allocated` row and writes nothing new;
+  - a second allocation confirms the existing `allocated` row only for a live matching job, omits the storage key and writes nothing new;
   - a repeat allocation after `markUploaded` answers `own_success` and writes nothing;
   - a repeat allocation for an `unknown` row, or for an `allocated` row whose deadline has passed,
     answers `lost_lease`;
@@ -161,12 +161,16 @@
   **Allocation is re-entrant, and an attempt cannot be re-armed.** `eyadex_app` may update only
   `(state, writer_stopped_at, cleanup_due_at, deleted_at, terminal_at, updated_at)` on
   `invoice_pdf_upload_attempts`, so `upload_deadline_at` can never be refreshed. Allocation therefore
-  first reads the row for `(clinic_id, job_id, attempt)` and answers from its state, with no insert:
+  locks the job first and checks the existing row for `(clinic_id, job_id, attempt)` after the wait.
+  Only `applied` grants one conditional PUT (`If-None-Match: *`). All rereads omit the key.
+  A conflict or stream failure cannot establish successful storage. Preserve the evidence,
+  do not publish or submit another PUT for that attempt, and use a fresh attempt for retry.
 
   | Existing row for this attempt                                        | Answer                 | Caller behaviour                                    |
   | -------------------------------------------------------------------- | ---------------------- | --------------------------------------------------- |
   | none                                                                 | insert, then `applied` | upload                                              |
-  | `allocated`, deadline in the future                                  | `own_success`          | reuse the same key and deadline                     |
+  | `allocated`, live matching job, lease and upload window              | `own_success`          | acknowledge only, never repeat the PUT              |
+  | `allocated` with a retired job, stale fence or expired lease         | `lost_lease`           | leave the upload evidence for cleanup               |
   | `uploaded` or `published`                                            | `own_success`          | the attempt already progressed — never upload again |
   | `allocated` with a passed deadline, `unknown`, `deleting`, `deleted` | `lost_lease`           | record a failure and wait for a new attempt         |
 

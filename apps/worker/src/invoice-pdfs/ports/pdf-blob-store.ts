@@ -4,6 +4,7 @@ import type { Readable } from "node:stream";
 export interface PdfBlobStore {
   /**
    * يرفع أثر PDF مشفّر تحت بادئة `invoice-pdfs` بوسم `eyadex-kind=invoice-pdf`.
+   * الكتابة مشروطة بغياب المفتاح. التعارض أو النتيجة غير المؤكدة لا يسمحان بإعادة الرفع لنفس المفتاح.
    *
    * @param key مفتاح محاولة الرفع
    * @param file الملف المشفّر بطول معلوم

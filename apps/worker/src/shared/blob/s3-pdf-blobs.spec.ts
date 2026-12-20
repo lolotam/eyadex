@@ -13,6 +13,7 @@ let store: S3PdfBlobs;
 let status = 200;
 let versioning: string | undefined;
 let holdResponse: Gate | undefined;
+let firstChunk: Gate | undefined;
 /** Lets a test wait for the request to reach the server and keep the response open. */
 const createGate = () => {
   let arrive!: () => void;
@@ -31,6 +32,7 @@ const requests: {
   tag: string | undefined;
   length: string | undefined;
   type: string | undefined;
+  ifNoneMatch: string | undefined;
   bytes: Buffer;
 }[] = [];
 const sample = () => ({
@@ -50,13 +52,22 @@ beforeAll(async () => {
       return;
     }
     const chunks = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    try {
+      for await (const chunk of req) {
+        chunks.push(Buffer.from(chunk));
+        firstChunk?.arrive();
+      }
+    } catch (error) {
+      if (req.aborted) return;
+      throw error;
+    }
     requests.push({
       method: req.method!,
       path: req.url!,
       tag: req.headers["x-amz-tagging"] as string | undefined,
       length: req.headers["content-length"] as string | undefined,
       type: req.headers["content-type"] as string | undefined,
+      ifNoneMatch: req.headers["if-none-match"],
       bytes: Buffer.concat(chunks),
     });
     const gate = holdResponse;
@@ -114,12 +125,42 @@ describe("private PDF object store", () => {
     await store.put(key, sample(), idle());
     expect(requests.at(-1)).toMatchObject({
       method: "PUT",
+      ifNoneMatch: "*",
       tag: "eyadex-kind=invoice-pdf",
       type: "application/octet-stream",
       length: "6",
       bytes: Buffer.from("sample"),
     });
     expect(requests.at(-1)?.path).toContain(`/pdfs-test/${key}`);
+  });
+
+  it("rejects a conflicting PUT without retrying as an unconditional write", async () => {
+    status = 412;
+    const before = requests.length;
+    await expect(store.put(key, sample(), idle())).rejects.toThrow("pdf_store_unavailable");
+    expect(requests.slice(before).map((request) => request.ifNoneMatch)).toEqual(["*"]);
+  });
+
+  it("rejects a ciphertext read failure after the server receives the first bytes", async () => {
+    const body = new Readable({ read() {} });
+    const failure = new Error("synthetic read error");
+    const gate = createGate();
+    firstChunk = gate;
+    const timeout = AbortSignal.timeout(3000);
+    try {
+      const result = store.put(key, { storedLength: 6, ciphertext: () => body }, timeout);
+      body.push(Buffer.from("abc"));
+      await gate.arrived;
+      body.destroy(failure);
+      await expect(result).rejects.toMatchObject({
+        pdfCause: "pdf_store_unavailable",
+        cause: failure,
+      });
+      expect(timeout.aborted).toBe(false);
+    } finally {
+      firstChunk = undefined;
+      body.destroy();
+    }
   });
 
   it("deletes idempotently and stats one key without listing", async () => {

@@ -146,14 +146,15 @@ under their existing HOLDs. No migration, worker registration or deployment is i
 artifact publication without changing the ledgers or any production composition. Every
 operation runs as `eyadex_app` through `withTenant`; nothing imports it.
 
-Allocation is an `INSERT … SELECT` from the locked job row, so the database clock owns the
-upload deadline, which is `LEAST(lease_until, deadline_at)`. It is re-entrant inside a live
-window and never re-arms an attempt: `eyadex_app` cannot update `upload_deadline_at`, so a
-repeat call answers from the persisted row — `own_success` with the existing key and deadline
-for `allocated`, `own_success` with the state for `uploaded` or `published` (never upload
-again), and `lost_lease` for a closed window, `unknown`, or a cleaning row. `markUploaded` and
-`markUnknown` are conditional writes on the upload row; a guard raise and any unique violation
-roll the transaction back and reread.
+Allocation locks the job before checking an existing attempt. The database sets the upload
+deadline to `LEAST(lease_until, deadline_at)`. Only a newly inserted allocation (`applied`)
+returns a storage key and permits one PUT. For an existing `allocated` attempt, the reader
+checks the running job, attempt, fence, lease, deadline and upload window after the lock.
+A live match returns `own_success` without the key. A stale job or closed window returns
+`lost_lease`. The same checks apply after a guard or uniqueness error rolls back the insert.
+An `uploaded` or `published` row only confirms the persisted state. Other states return
+`lost_lease`. The conditional `markUploaded` and `markUnknown` writes record evidence even
+if the job was superseded while the PUT was in flight. They cannot authorize publication.
 
 Publication is one transaction: lock the job row, recheck liveness after the lock, lock the
 `uploaded` attempt, insert the `ready` artifact, move the attempt to `published`, and move the
@@ -170,7 +171,11 @@ written.
 tags them `eyadex-kind=invoice-pdf`, and refuses any other key shape. It reads no environment
 variable; the bucket name and the feature gate belong to the composition root in P4b-3.
 `byte_length` records the plaintext length the domain validates against 1..5 242 880; the
-object store reports the stored length.
+object store reports the stored length. PUT uses `If-None-Match: *` to prevent replacement.
+A source stream error aborts the request. A conflict, timeout or uncertain response never
+proves that this writer stored the object. The future poller must not publish on that basis
+or repeat the PUT. It must preserve the attempt for reconciliation and use a new attempt
+for any subsequent write. Verify conditional PUT support before activating a storage backend.
 
 Real PostgreSQL tests cover allocation, both conditional writes, publication, lock-wait expiry,
 cross-clinic denial, byte bounds and capacity release as the actual `eyadex_app` LOGIN role.
