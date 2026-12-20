@@ -21,7 +21,7 @@ describe("shared Typst orchestration", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(Object.keys(paths))("refuses relative %s before logo consumption", (key) => {
+  it.each(Object.keys(paths))("refuses a relative %s path at construction", (key) => {
     expect(() => new TypstInvoicePdfRenderer({ ...paths, [key]: "relative" })).toThrow(
       "pdf_render_failed",
     );
@@ -106,4 +106,27 @@ describe("shared Typst orchestration", () => {
     );
     expect(logo).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["no logo callback", undefined],
+    ["a logo callback resolving null", async () => null],
+  ] as const)(
+    "keeps the deployment root and no logo handle with %s",
+    async (_case, prepareLogo) => {
+      let prepare: Parameters<MemoryPdfProcess["runPrepared"]>[0] | undefined;
+      vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (callback) => {
+        prepare = callback;
+        return new Uint8Array();
+      });
+      await new TypstInvoicePdfRenderer(paths).render(model, prepareLogo);
+      const job = await prepare!();
+      expect(JSON.parse(job.args[1]!)).toEqual({
+        typst: paths.typst,
+        qpdf: paths.qpdf,
+        fonts: paths.fonts,
+        root: paths.root,
+      });
+      expect(job.dispose).toBeUndefined();
+    },
+  );
 });

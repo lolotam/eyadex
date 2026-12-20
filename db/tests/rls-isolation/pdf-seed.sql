@@ -2,6 +2,10 @@
 DO $$
 DECLARE c uuid; suffix text; job uuid; upload uuid; inv uuid;
 BEGIN
+  -- Deferral means the counter would otherwise go unused throughout the rollback.
+  IF to_regclass('public.invoice_pdf_capacity') IS NULL THEN
+    RAISE EXCEPTION 'ISO-01: missing PDF capacity table';
+  END IF;
   FOREACH suffix IN ARRAY ARRAY['a','b'] LOOP
     c := ('00000000-0000-7000-8000-00000000000'||suffix)::uuid;
     job := ('00000000-0000-7000-8000-0000000007'||suffix||'1')::uuid;

@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PLATFORM_SETTINGS } from "@eyadex/contracts/platform";
 import { ApiProvider } from "@/shared/api/api-provider";
-import { PersonaProvider } from "@/shared/persona/persona-provider";
+import { PersonaProvider } from "@/shared/persona/persona-session-provider";
 import { useNewClinicFormValues } from "./use-new-clinic-form-values";
 
 // The mock persona starts as the platform admin (memberId null): the settings page's query key.
