@@ -64,8 +64,8 @@ function expectLease(job: LeasedPdfJob, world: World, jobId: string): void {
 describe("PDF oldest-due claim", () => {
   it("claims oldest first and returns distinct typed sixty-second leases", async () => {
     const world = seedWorld();
-    const oldest = insertJob(world, { createdSecondsAgo: 120 });
     const newest = insertJob(world, { createdSecondsAgo: 60 });
+    const oldest = insertJob(world, { createdSecondsAgo: 120 });
     const role = await app.withTenant(world.clinicId, async (tx) => {
       const rows = await tx.execute<{ role: string }>(sql`SELECT current_user AS role`);
       return rows[0]?.role;

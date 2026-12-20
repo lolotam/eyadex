@@ -92,11 +92,18 @@ export function insertJob(
   const invoiceId = options.otherClinic === true ? world.otherInvoiceId : world.invoiceId;
   version += 1;
   slot = (slot % 10) + 1;
-  const age = options.createdSecondsAgo ?? 0;
   owner(`INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,status,
       attempt,retry_count,fence,clinic_slot,created_at,updated_at)
     VALUES (${q(clinicId)},${q(jobId)},${q(invoiceId)},${version},'typst:1:1:1','queued',0,0,0,
-      ${slot},clock_timestamp()-(${age}*interval '1 second'),clock_timestamp())`);
+      ${slot},clock_timestamp(),clock_timestamp())`);
+  // invoice_pdf_job_clock replaces created_at on insert. Age only the requested test row.
+  if (options.createdSecondsAgo !== undefined) {
+    rewriteGuarded(
+      clinicId,
+      jobId,
+      `created_at=created_at-(${options.createdSecondsAgo}*interval '1 second')`,
+    );
+  }
   return jobId;
 }
 
