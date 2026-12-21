@@ -9,6 +9,11 @@ import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./ty
 export class TypstInvoicePdfRenderer {
   private readonly process: MemoryPdfProcess;
 
+  /** يظل التوقف نهائيًا حتى لو اكتمل مستند آخر بنجاح. */
+  get retired(): boolean {
+    return this.process.retired;
+  }
+
   /** يقبل مسارات نشر موثوقة ومطلقة فقط، مع حدود تشغيل اختيارية تحت السقف. */
   constructor(
     private readonly paths: TypstPdfRuntimePaths,

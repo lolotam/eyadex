@@ -165,6 +165,29 @@ describe("shared Typst orchestration", () => {
     });
   });
 
+  it("exposes retirement alongside the terminal bridge sentinel on the same call", async () => {
+    const run = MemoryPdfProcess.prototype.runPrepared;
+    vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(function (
+      this: MemoryPdfProcess,
+    ) {
+      return run.call(this, async () => ({
+        binary: process.execPath,
+        args: ["-e", "process.exit(21)"],
+        input: new Uint8Array(),
+        dispose: async () => {
+          throw new Error("synthetic disposal failure");
+        },
+      }));
+    });
+    const renderer = new TypstInvoicePdfRenderer(paths);
+    expect(renderer.retired).toBe(false);
+    await expect(renderer.render(model)).rejects.toMatchObject({
+      code: "pdf_size_limit",
+      exitCode: 21,
+    });
+    expect(renderer.retired).toBe(true);
+  });
+
   it("leaves every other process rejection unchanged", async () => {
     const runPrepared = vi.spyOn(MemoryPdfProcess.prototype, "runPrepared");
     for (const rejection of [
