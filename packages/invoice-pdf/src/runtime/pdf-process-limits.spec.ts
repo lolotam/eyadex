@@ -78,10 +78,12 @@ describe("bounded PDF process limits", () => {
   });
 
   it("still reports a fixed code for a non-zero exit and a missing binary", async () => {
-    await expect(node(new MemoryPdfProcess(), "process.exit(7)")).rejects.toMatchObject({
+    const runner = new MemoryPdfProcess();
+    await expect(node(runner, "process.exit(7)")).rejects.toMatchObject({
       code: "pdf_render_failed",
       exitCode: 7,
     });
+    expect(runner.retired).toBe(false);
     await expect(
       new MemoryPdfProcess().run("/synthetic/missing-binary", [], new Uint8Array()),
     ).rejects.toMatchObject({ code: "pdf_render_failed" });
@@ -101,8 +103,51 @@ describe("bounded PDF process limits", () => {
         dispose: () => pending,
       })),
     ).rejects.toBeInstanceOf(PdfCleanupError);
+    expect(runner.retired).toBe(true);
     await expect(node(runner, "")).rejects.toBeInstanceOf(PdfCleanupError);
     finish();
+  });
+
+  it("stays retired even after a timed-out preparation disposes its late result", async () => {
+    const runner = new MemoryPdfProcess({ executionMs: 15 });
+    let finish!: () => void;
+    let onDispose!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const disposed = new Promise<void>((resolve) => {
+      onDispose = resolve;
+    });
+    await expect(
+      runner.runPrepared(async () => {
+        await pending;
+        return {
+          binary: process.execPath,
+          args: [],
+          input: new Uint8Array(),
+          dispose: async () => onDispose(),
+        };
+      }),
+    ).rejects.toBeInstanceOf(PdfCleanupError);
+    expect(runner.retired).toBe(true);
+    finish();
+    await disposed;
+    expect(runner.retired).toBe(true);
+  });
+
+  it("keeps the child failure and retires when disposal also fails", async () => {
+    const runner = new MemoryPdfProcess();
+    await expect(
+      runner.runPrepared(async () => ({
+        binary: process.execPath,
+        args: ["-e", "process.exit(7)"],
+        input: new Uint8Array(),
+        dispose: async () => {
+          throw new Error("synthetic disposal failure");
+        },
+      })),
+    ).rejects.toMatchObject({ code: "pdf_render_failed", exitCode: 7 });
+    expect(runner.retired).toBe(true);
   });
 
   it("refuses new work after an unconfirmed group exit", async () => {
@@ -124,6 +169,7 @@ describe("bounded PDF process limits", () => {
     await expect(
       node(runner, "require('node:fs').writeSync(1, Buffer.alloc(2048))"),
     ).rejects.toMatchObject({ code: "pdf_size_limit" });
+    expect(runner.retired).toBe(true);
   });
 
   it("keeps a failure classified when its group exit is unconfirmed", async () => {
@@ -153,7 +199,9 @@ describe("bounded PDF process limits", () => {
       };
     });
     await expect(poisoned).rejects.toMatchObject({ code: "pdf_render_failed" });
+    expect(runner.retired).toBe(true);
     expect(Buffer.from(await healthy).toString()).toBe("ok");
+    expect(runner.retired).toBe(true);
     await expect(node(runner, "")).rejects.toBeInstanceOf(PdfCleanupError);
   });
 });

@@ -14,6 +14,11 @@ import { pdfRenderFailure } from "./pdf-render-failure.ts";
 export class TypstPdfModelRenderer implements PdfModelRenderer {
   private readonly renderer: TypstInvoicePdfRenderer;
 
+  /** حالة النسخة الحالية، حتى لو احتفظ المستند بخطأ الحجم عند فشل التنظيف. */
+  get retired(): boolean {
+    return this.renderer.retired;
+  }
+
   /**
    * @param paths مسارات نشر موثوقة ومطلقة لأدوات الرسم
    * @param executionMs حدّ التنفيذ بالميلي ثانية؛ يرفضه المصيّر إن خرج عن السقف

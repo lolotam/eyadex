@@ -19,12 +19,17 @@ const runtime = vi.hoisted(() => ({
   renderArgs: [] as unknown[][],
   bytes: new Uint8Array([1, 2, 3]),
   failure: undefined as unknown,
+  retired: false,
 }));
 
 vi.mock("@eyadex/invoice-pdf/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@eyadex/invoice-pdf/runtime")>();
   type RenderArgs = Parameters<InstanceType<typeof actual.TypstInvoicePdfRenderer>["render"]>;
   class Recording extends actual.TypstInvoicePdfRenderer {
+    override get retired(): boolean {
+      return runtime.retired;
+    }
+
     constructor(paths: TypstPdfRuntimePaths, limits: Partial<PdfProcessLimits> = {}) {
       super(paths, limits);
       runtime.paths.push(paths);
@@ -65,6 +70,7 @@ describe("TypstPdfModelRenderer", () => {
     runtime.limits.length = 0;
     runtime.renderArgs.length = 0;
     runtime.failure = undefined;
+    runtime.retired = false;
   });
 
   it("forwards the deployment paths and the render bound, and nothing else", () => {
@@ -123,6 +129,15 @@ describe("TypstPdfModelRenderer", () => {
     expect(refusal).toBeInstanceOf(PdfCauseError);
     expect((refusal as PdfCauseError).pdfCause).toBe("pdf_renderer_unavailable");
     expect((refusal as PdfCauseError).cause).toBe(original);
+  });
+
+  it("reports live retirement separately from the translated size failure", async () => {
+    const renderer = new TypstPdfModelRenderer(paths, RENDER_BOUND_MS);
+    expect(renderer.retired).toBe(false);
+    runtime.failure = new PdfProcessError("pdf_size_limit", 21);
+    runtime.retired = true;
+    await expect(renderer.render(model)).rejects.toMatchObject({ pdfCause: "pdf_size_limit" });
+    expect(renderer.retired).toBe(true);
   });
 
   it("translates a busy renderer into the busy cause", async () => {

@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import type { InvoicePdfModel } from "../index.ts";
-import { MemoryPdfProcess, PdfProcessError } from "./pdf-process.ts";
+import { MemoryPdfProcess, PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
 import type { PdfProcessLimits } from "./pdf-process.ts";
 import { assertPdfDumpPolicy } from "./pdf-dump-policy.ts";
 import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./typst-pdf-types.ts";
@@ -8,6 +8,11 @@ import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./ty
 /** ينسق طباعة النموذج داخل حدود التشغيل الثابتة. */
 export class TypstInvoicePdfRenderer {
   private readonly process: MemoryPdfProcess;
+
+  /** يظل التوقف نهائيًا حتى لو اكتمل مستند آخر بنجاح. */
+  get retired(): boolean {
+    return this.process.retired;
+  }
 
   /** يقبل مسارات نشر موثوقة ومطلقة فقط، مع حدود تشغيل اختيارية تحت السقف. */
   constructor(
@@ -47,7 +52,12 @@ export class TypstInvoicePdfRenderer {
             ...(logo ? { dispose: logo.dispose } : {}),
           };
         } catch (error) {
-          await logo?.dispose();
+          try {
+            await logo?.dispose();
+          } catch {
+            // Cleanup that cannot be confirmed must retire the renderer.
+            throw new PdfCleanupError();
+          }
           throw error;
         }
       });
