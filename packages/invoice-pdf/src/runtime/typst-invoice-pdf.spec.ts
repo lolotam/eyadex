@@ -100,6 +100,28 @@ describe("shared Typst orchestration", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
+  it("retires the renderer when logo cleanup rejects during serialization failure", async () => {
+    const dispose = vi.fn(async () => {
+      throw new Error("synthetic-disposal-failure");
+    });
+    const invalid = {
+      toJSON() {
+        throw new Error("synthetic-serialization-failure");
+      },
+    } as unknown as InvoicePdfModel;
+    const renderer = new TypstInvoicePdfRenderer(paths);
+    expect(renderer.retired).toBe(false);
+    await expect(
+      renderer.render(invalid, async () => ({
+        root: "/private",
+        name: "logo.png",
+        dispose,
+      })),
+    ).rejects.toBeInstanceOf(PdfCleanupError);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(renderer.retired).toBe(true);
+  });
+
   it("never prepares a logo after admission refusal", async () => {
     const logo = vi.fn();
     vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockRejectedValue(new Error("pdf_busy"));

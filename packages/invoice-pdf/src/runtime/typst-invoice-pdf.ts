@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import type { InvoicePdfModel } from "../index.ts";
-import { MemoryPdfProcess, PdfProcessError } from "./pdf-process.ts";
+import { MemoryPdfProcess, PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
 import type { PdfProcessLimits } from "./pdf-process.ts";
 import { assertPdfDumpPolicy } from "./pdf-dump-policy.ts";
 import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./typst-pdf-types.ts";
@@ -52,7 +52,12 @@ export class TypstInvoicePdfRenderer {
             ...(logo ? { dispose: logo.dispose } : {}),
           };
         } catch (error) {
-          await logo?.dispose();
+          try {
+            await logo?.dispose();
+          } catch {
+            // Cleanup that cannot be confirmed must retire the renderer.
+            throw new PdfCleanupError();
+          }
           throw error;
         }
       });
