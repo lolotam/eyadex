@@ -102,35 +102,19 @@ never import an adapter, so switching between mock and HTTP requires no screen c
 1. **Lovable** implements on branch `lovable` (it syncs both ways with GitHub).
 2. The **orchestrator agent** reviews locally: typecheck, lint (0 errors), tests, node-server
    build, and real-Chrome checks in Arabic + English at 1440px and 390px for every persona.
-3. A PR `lovable → main` is opened. **CI** (`.github/workflows/ci.yml`), **Codex**
-   (`@codex review` after every new commit), MergePilot, CodeRabbit and Socket review it. The
-   orchestrator verifies every finding and fixes the blocking ones itself on `lovable` (at most 3
-   rounds per PR); non-blocking findings go to one follow-up PR after the merge. Before the
-   merge, the slice's head is deployed to staging and its screens are checked there against the
-   real API (docs-only and test-only PRs skip this); the mock adapter stays. The full loop,
-   with what counts as blocking, is `.claude/skills/eyadex-delivery-loop/SKILL.md`.
+3. For a Lovable slice, open the PR from `lovable` into `main`. Apply §2.2 and the
+   [project checks](docs/specs/delivery-tiers.md). Coordinate fixes with the original code and test authors.
+
 4. Merge with a **merge commit** (never squash or rebase pushed history — it breaks Lovable's
    sync), then fast-forward `lovable` to `main`.
 5. `main` auto-deploys to Dokploy (eyadex.com, app., platform.).
 
-### 2.2 Delivery tiers (Light / Medium / Heavy Implementation Pipeline)
+### 2.2 Unified delivery pipeline v1.0
 
-Owner standing rule, 2026-11-19 (PosPay PP-195): the tier of a task decides its implementer lane,
-its review depth and its deploy path; every other rule in `CLAUDE.md` applies unless a tier replaces one.
-Production, the server, secrets and every HOLD stay the owner's. Full rule: [`docs/specs/delivery-tiers.md`](./docs/specs/delivery-tiers.md).
+Read the [binding delivery policy](docs/delivery-pipeline.md) before starting. The manager selects and starts Light, Medium or Heavy automatically. Medium and Heavy require an independent test author and at most three shared Neon High and Codex Bot rounds. Further rounds need owner approval. P0/P1 block merge. Track safely deferred P2/P3 in GitHub.
 
-- **Tier card before every new task** (side tasks and follow-ups too): one Arabic AskUserQuestion
-  card to the owner — 3 options, the first «(المقترح)», with the tier, the recommendation, a reason
-  and an exception option; start only after the answer; tier + exception go in the brief and the
-  PR body; fix rounds need no card.
-- **LIGHT** — docs, specs, plans, ADRs, roadmap/status, i18n, small CSS/UI (≤ ~150 lines); never
-  money, permissions/auth, DB/migrations, API, a new dependency. Merge on green CI, no bot wait,
-  no staging deploy of its own.
-- **MEDIUM** — max 3 review rounds (skip a bot stuck > 1h), CI green on the exact head, daily staging.
-- **HEAVY** — migrations, money, permissions/auth, security, long jobs; the owner's card approves the
-  merge for migration/money/permissions, other Heavy work merges by the manager after every gate;
-  staging alone right after it, DB snapshot first (keep the receipt).
-- **Implementer fallback** — Light: manager → Claude Sonnet; Medium/Heavy: Kimi → MiniMax → Grok → Claude Sonnet (high effort).
+Managers may merge all tiers after green CI and required reviews, including existing automatic deployment on merge. Preserve local checks and holds. Manual deployments and production migrations need separate approval. This policy replaces earlier tier-selection, staffing, review-count and routine merge instructions.
+
 - **Plan summary after every merge** — «ما تم» / «الباقي» / «التوصية»; every report ends with «المطلوب منك»، «الخطوة الجاية اللي أنصح بيها»، «ملاحظة».
 
 ## 3. Repo layout (pnpm + Turborepo workspace — do not invent new top-level folders)
