@@ -101,8 +101,11 @@ model rendering orchestration with trusted deployment paths and a lazy, single-o
 handle. Neither entrypoint imports API code. The API retains tenant reads, authorization, model
 input composition, logo retrieval/validation/temporary-file ownership, the `render.mjs` script
 resolution and native assets. Its old model, process and Typst modules remain compatibility
-re-exports with identical class identity. The worker is not wired to either entrypoint in this
-slice.
+re-exports with identical class identity. The worker reads its render inputs in one `withTenant`
+statement as `eyadex_app` in `apps/worker/src/invoice-pdfs/persistence/`. Its adapter in
+`apps/worker/src/invoice-pdfs/rendering/` uses the runtime subpath and the same API-owned
+asset files (ADR-0039). It imports neither the API reader nor `InvoicePdfDocument`.
+Worker registration remains deferred to P4b-3.
 
 ### 2.1 Backend module shape — identical in every module
 

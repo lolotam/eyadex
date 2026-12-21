@@ -23,6 +23,8 @@ export const PDF_FAILURE_CAUSES = [
   "pdf_invalid_model",
   "pdf_size_limit",
   "pdf_cancelled",
+  "pdf_render_failed",
+  "pdf_renderer_unavailable",
 ] as const;
 
 /** سبب فشل معروف برمز ثابت. */
@@ -33,6 +35,8 @@ export const PDF_FAILURE_LOG_CODES = [
   "pdf_store_rejected",
   "pdf_store_misconfigured",
   "pdf_failure_unmapped",
+  "pdf_render_failed",
+  "pdf_renderer_unavailable",
 ] as const;
 
 /** رمز سجل ثابت بيكشف السبب الحقيقي. */
@@ -125,6 +129,10 @@ const MAPPINGS: Readonly<Record<PdfFailureCause, PdfFailureMapping>> = {
   pdf_invalid_model: { code: "invalid_model", logCode: null },
   pdf_size_limit: { code: "size_limit", logCode: null },
   pdf_cancelled: { code: "cancelled", logCode: null },
+  // A failed render and a poisoned renderer instance are both retryable, but the ledger has no
+  // pause state: once P4b-3 emits them, the log code is the only place the difference survives.
+  pdf_render_failed: { code: "store_unavailable", logCode: "pdf_render_failed" },
+  pdf_renderer_unavailable: { code: "store_unavailable", logCode: "pdf_renderer_unavailable" },
 };
 
 /**
