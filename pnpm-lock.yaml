@@ -344,6 +344,9 @@ importers:
       '@eyadex/ids':
         specifier: workspace:*
         version: link:../../packages/ids
+      '@eyadex/invoice-pdf':
+        specifier: workspace:*
+        version: link:../../packages/invoice-pdf
       '@eyadex/observability':
         specifier: workspace:*
         version: link:../../packages/observability

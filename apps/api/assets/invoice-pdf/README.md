@@ -21,8 +21,25 @@ input and decoded JSON are limited to 32 MiB. Child stderr is discarded. A
 maximum of two requests may wait; excess is refused immediately. Model
 serialization happens only after admission to an execution slot, so waiting
 models do not retain serialized buffers.
-A
-failure kills the process group, including when the bridge exits early. Linux
+
+The child's deadline and document bound arrive in the argv JSON as
+`executionMs` and `outputBytes`. `executionMs` (an integer from 1 to 60000,
+default 5000) is the total budget for the complete child lifetime, and
+`outputBytes` (an integer from 1 to 5 MiB, default 5 MiB) is the largest PDF
+the child may produce. An absent value keeps its default; a value that is
+present but outside its range, or not an integer, is a fatal configuration
+error and the child exits `4` without rendering. The two PDF-producing steps
+read up to 8 MiB so that an oversize document is named by the child itself: it
+checks the produced bytes and exits with the sentinel code `21`, which the
+renderer reports as `pdf_size_limit`. The memory bridge refuses a final PDF
+above 5 MiB with the same sentinel code instead of a generic failure, so the
+terminal classification survives the native cap. Node reserves exit codes 1 to
+14 for its own internal failures, so the sentinel can never be produced by a
+runtime crash of the script itself. Every other failure keeps exit code `1`.
+No failure this script detects writes patient text, a path or native exception
+text to stdout or stderr; the parent discards child stderr.
+
+A failure kills the process group, including when the bridge exits early. Linux
 tests use container init to reap orphaned descendants. Capacity stays reserved
 until the kernel confirms that the process group is gone. If cleanup remains
 unconfirmed after one second, the request fails and this renderer instance

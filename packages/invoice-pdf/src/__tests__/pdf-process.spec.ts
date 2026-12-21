@@ -63,7 +63,7 @@ describe("memory-only PDF process boundary", () => {
     const runner = new MemoryPdfProcess({ outputBytes: 1024 });
     await expect(
       node(runner, "process.stdout.write(Buffer.alloc(2048));setInterval(()=>{},1000)"),
-    ).rejects.toMatchObject({ code: "pdf_render_failed" });
+    ).rejects.toMatchObject({ code: "pdf_size_limit" });
   });
 
   it("handles a child that exits before reading its input", async () => {
@@ -85,7 +85,7 @@ describe("memory-only PDF process boundary", () => {
     await expect(
       node(new MemoryPdfProcess(), "", new Uint8Array(32 * 1024 * 1024 + 1)),
     ).rejects.toMatchObject({ code: "pdf_render_failed" });
-    expect(() => new MemoryPdfProcess({ executionMs: 5001 })).toThrow("pdf_render_failed");
+    expect(() => new MemoryPdfProcess({ executionMs: 60_001 })).toThrow("pdf_render_failed");
   });
 
   it("bounds waiting models during a burst of already serialized requests", async () => {

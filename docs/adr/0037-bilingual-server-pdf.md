@@ -95,3 +95,13 @@ The existing `UnavailableInvoicePdf` remains until the selected correction is re
 production implementation passes its gates. This ADR does not claim successful extraction,
 production PDF availability or staging performance. Receipt sending and a public receipt link are
 outside this decision; receipt PDF access retains `view:payments:*` and its branch/clinic isolation.
+
+## P4b-2: the worker image and the worker reads (ADR-0039)
+
+The worker image now packages this toolchain from the same repository files, with the recipe in
+`build-native.sh` and the launcher entrypoint mandatory because `assertPdfDumpPolicy` fails closed without
+it. The worker owns its own render-input reads under RLS and reuses neither the API reader nor
+`InvoicePdfDocument` (no cross-app import); `invoicePdfModel` stays the single source of the model shape.
+The API's own five-second default, its asset ownership and its synchronous path are unchanged. ADR-0039
+records the worker bound (30 s inside the 60 s job deadline), the failure mapping and the CI checks.
+Release remains HOLD.

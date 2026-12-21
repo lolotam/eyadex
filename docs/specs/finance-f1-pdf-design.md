@@ -123,10 +123,26 @@ emptyDir, "-", "-"])` (the exact form the probe ran)
 Render synchronously in the API **only if** the complete Typst plus qpdf pipeline's p95 ≤ 150 ms for a
 50-line invoice on the production host class.
 The probe measured **84.2 ms** p95 (77.6 ms cold) and **≈ 32 MB** peak RSS per compile on a developer host
-(i7-8700, Docker Desktop); the staging re-measure decides. Otherwise the alternative is: the worker renders on each issue/edit/void (outbox event
-with `{invoiceId, version}`), stores `invoices/<clinic>/<invoice>/v<version>.pdf` through the shared BlobStore,
-and the endpoint streams the stored object (`409 pdf_pending` while the current version is not rendered yet).
-The decision is made by measurement, not assumed.
+(i7-8700, Docker Desktop); the staging re-measure decides. The decision is made by measurement, not
+assumed.
+
+The worker alternative is no longer a sketch. As implemented in P4b-1 and P4b-2 (ADR-0038, ADR-0039):
+
+- **Mechanism.** A per-clinic poller claims rows from `invoice_pdf_jobs`, which `RequestInvoicePdf` admits
+  inside the issuing transaction. It is **not** an outbox event: the job row is the durable admission
+  record, so an issue, edit or void that commits without a rendered PDF leaves a queued row instead of a
+  lost event.
+- **Bound.** The worker's render bound is **30 s** inside the job's 60 s execution deadline
+  (`heartbeatPdfJob` caps `lease_until` at `deadline_at`). The runtime ceiling is 60 s; the API's own
+  default stays 5 s, so the synchronous path is unchanged.
+- **Storage key.** `clinic/<clinicId>/invoice-pdfs/<jobId>/<uploadId>` on a bucket that must not be
+  versioned. This supersedes the earlier `invoices/<clinic>/<invoice>/v<version>.pdf` sketch, which cannot
+  express an upload attempt.
+- **Response.** The endpoint answers `409 pdf_pending` while the current version is not rendered yet; the
+  permissioned download and its currentness re-check belong to P5.
+
+Nothing here is enabled: `INVOICE_PDFS_ENABLED` stays off, the poller is P4b-3, and the shared-migration
+HOLD of ADR-0021 and ADR-0038 remains.
 
 ## 5. Probe results (`docs/superpowers/plans/evidence/2026-10-15-finance-f1/pdf-probe/README.md`)
 
