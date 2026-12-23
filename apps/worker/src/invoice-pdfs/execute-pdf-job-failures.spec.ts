@@ -113,7 +113,7 @@ describe("createPdfJobExecution failure mapping and invariants", () => {
         new AbortController().signal,
       );
       await onBeatStarted;
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await new Promise((resolve) => setImmediate(resolve));
       expect(h.calls.some((c) => c.startsWith("recordFailure:"))).toBe(false);
 
       finishBeat();
