@@ -36,19 +36,23 @@ through one transaction: locks in the order job, upload, artifact, the facts rea
 pure rule, and at most one transition. The rule gives a `deleting` row that is due a resume, a stamped row
 in `unknown`, `uploaded` or behind an `expired` artifact a deletion, a `published` row behind a `ready`
 artifact of a terminal job a retirement and a deletion, an unstamped row that is no longer live a recheck,
-and everything else a reason to leave it. Two sweepers therefore never take the same row, and a row whose
-facts changed while the step waited is decided on what it reads then.
+and everything else a reason to leave it. A shape the database would refuse to delete is one of those
+reasons: it is counted and never blocks the sweep of its clinic. Two sweepers therefore never take the
+same row, and a row whose facts changed while the step waited is decided on what it reads then.
 
 **Deletion proves absence.** The transition to `deleting` is committed with a bounded reconciliation time
 before any store call. The key is recomputed from the clinic, job and upload ids, and nothing is sent when
 the row's key differs. The sweep calls `DELETE`, where absence is a success, then `HEAD`, which answers
-absent only after the store itself confirmed the bucket. An absent object moves the artifact and the upload
+absent only after the store itself confirmed the bucket. An upload that begins its deletion takes an
+`expired` artifact of its own to `deleting` with it. An absent object moves the artifact and the upload
 to `deleted` together in one transaction, with the database stamps. A present object or a store failure
 reschedules the row and claims nothing. An interrupted deletion resumes when due with the same key and the
 same proof, so a second sweep is harmless and a lost response costs one repetition.
 
-**Expiry releases the generation.** The scan starts from artifacts that are `ready` and due, at most twenty
-per clinic. One transaction locks the job, the upload and the artifact, requires the job to be `ready` with
+**Expiry releases the generation.** The scan starts from artifacts that are `ready` and due behind a `ready`
+job, at most twenty per clinic. A terminal job's `ready` artifact is not counted here: admission supersedes
+a `ready` job whose artifact is past its expiry, so that shape is routine and the job pass retires it.
+One transaction locks the job, the upload and the artifact, requires the job to be `ready` with
 `ready_until` equal to the artifact's expiry and the upload to be `published`, and moves the job and the
 artifact to `expired` together. The unique key of the generation is free again, and the job becomes a
 terminal job with a due marker. Anything else is counted as an anomaly and written nowhere.
