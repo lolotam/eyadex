@@ -91,7 +91,7 @@ describe("pdfUploadCleanupDecision", () => {
     });
   });
 
-  it("handles allocated rows by writerStopped, liveAttempt then deadlinePassed", () => {
+  it("handles allocated rows by writerStopped, liveAttempt, deadlinePassed then due", () => {
     for (const liveAttempt of [true, false]) {
       for (const due of [true, false]) {
         for (const deadlinePassed of [true, false]) {
