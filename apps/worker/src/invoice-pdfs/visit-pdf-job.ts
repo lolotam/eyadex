@@ -68,6 +68,7 @@ export async function visitPdfJob(
   counts: PdfVisitCounts,
   signal: AbortSignal,
 ): Promise<boolean> {
+  assertPdfVisitNotAborted(signal);
   counts.jobsVisited += 1;
   const uploads = await deps.cleanup.jobUploads(clinicId, jobId);
   assertPdfVisitNotAborted(signal);
