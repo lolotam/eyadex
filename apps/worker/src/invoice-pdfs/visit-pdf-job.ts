@@ -150,6 +150,7 @@ export async function reconcilePdfUpload(
   counts: PdfVisitCounts,
   signal: AbortSignal,
 ): Promise<boolean> {
+  assertPdfVisitNotAborted(signal);
   const key = pdfStorageKey(clinicId, advance.jobId, uploadId);
   // A key that differs from the row's is an anomaly: nothing goes to the store, nothing is rescheduled.
   if (key !== advance.storageKey) {
