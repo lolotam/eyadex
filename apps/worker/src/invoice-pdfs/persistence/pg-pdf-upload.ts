@@ -113,16 +113,23 @@ export function markPdfUnsent(
 }
 
 /**
- * أدلة توقّف الكاتب: الـ PUT الواحد اللي خلص (`uploaded`) والوقت اللي اتأكد فيه، أو التخصيص اللي
- * اتوقف قبل أي طلب (`unsent`) ومعاه موعد إعادة فحص. الرفع المش واضح (`unknown`) مش بيثبت حاجة
- * عن الكاتب، فبياخد موعد إعادة الفحص بس و`writer_stopped_at` بيفضل فاضي.
+ * الكتابة بتختم `writer_stopped_at` بس لما عندها دليل إيجابي إن الكاتب وقف: الـ PUT الواحد اللي
+ * خلص (`uploaded`)، أو التخصيص اللي اتوقف قبل أي طلب (`unsent`). نتيجة `PUT` مش واضحة (`unknown`)
+ * مش بتثبت حاجة عن الكاتب، فالعمود بيفضل فاضي. ده المصدر الوحيد للقاعدة: الكتابة وإعادة القراءة
+ * الاتنين بيقراوه، فمش ممكن يختلفوا.
  */
+const WRITER_STOPPED: Readonly<Record<UploadTarget, boolean>> = {
+  uploaded: true,
+  unknown: false,
+  unsent: true,
+};
+
+/** الأدلة اللي الكتابة بتكتبها مع الحالة؛ `markUploaded` بس هي اللي مش بتحط موعد تنظيف. */
 function evidenceStamps(target: UploadTarget) {
-  if (target === "uploaded") return sql`writer_stopped_at=clock_timestamp()`;
-  if (target === "unsent") {
-    return sql`writer_stopped_at=clock_timestamp(),cleanup_due_at=clock_timestamp()`;
-  }
-  return sql`cleanup_due_at=clock_timestamp()`;
+  if (!WRITER_STOPPED[target]) return sql`cleanup_due_at=clock_timestamp()`;
+  return target === "unsent"
+    ? sql`writer_stopped_at=clock_timestamp(),cleanup_due_at=clock_timestamp()`
+    : sql`writer_stopped_at=clock_timestamp()`;
 }
 
 /**
@@ -180,9 +187,12 @@ async function rereadAllocation(
 }
 
 /**
- * إعادة القراءة بتجاوب `own_success` بس لو الصف في الحالة المطلوبة بنفس المحاولة والسياج. صف
- * `unknown` من `markUnsent` بيتأكد كمان بـ `writer_stopped_at`، لأن ده الفرق بينه وبين صف كتبه
- * `markUnknown`، وده مش دليل النداء ده.
+ * إعادة القراءة بتجاوب `own_success` بس للصف اللي الكتابة نفسها كانت هتنتجه، مش أي صف بنفس
+ * المحاولة والسياج: الحالة المطلوبة، و`writer_stopped_at` بالظبط زي ما `WRITER_STOPPED` بتقوله —
+ * مختم لـ `markUploaded` و`markUnsent`، وفاضي لـ `markUnknown`. بكده صف `unknown` بختم من
+ * `markUnsent` مش بتاع `markUnknown` والعكس، وصف `uploaded` من غير ختم مش بتاع `markUploaded`.
+ * `cleanup_due_at` مش جزء من الشرط عمدًا: صف `uploaded` ممكن ياخد موعد تنظيف بعدين لما مهمته
+ * تموت، وده مش بيغيّر مين كتب الحالة. أي حاجة تانية `lost_lease`.
  */
 async function rereadState(
   db: Database,
@@ -199,7 +209,7 @@ async function rereadState(
       row.state === TARGET_STATE[target] &&
       Number(row.attempt) === fence.attempt &&
       BigInt(row.fence) === fence.fence &&
-      (target !== "unsent" || row.writer_stopped_at !== null);
+      (row.writer_stopped_at !== null) === WRITER_STOPPED[target];
     return { kind: own ? "own_success" : "lost_lease" };
   });
 }

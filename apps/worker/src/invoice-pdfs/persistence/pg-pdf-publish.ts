@@ -1,4 +1,4 @@
-import { DatabaseError, sql, type Database, type IdGenerator, type Tx } from "@eyadex/db";
+import { sql, type Database, type IdGenerator, type Tx } from "@eyadex/db";
 
 import { pdfArtifactByteLength } from "../domain/pdf-artifact.ts";
 import { pdfPublishDecision, type PdfPublishRefusal } from "../domain/pdf-publish-check.ts";
@@ -52,22 +52,25 @@ interface OwnedJobRow {
  * ينشر أثر PDF لمهمة شغّالة بعد ما يتحقق من العيادة والمصادر: الأثر `ready`، والمحاولة
  * `published`، والمهمة `ready`.
  *
- * خطوات المعاملة بالترتيب: قفل المصادر `FOR SHARE` بترتيب القبول، قراءة الحقائق بعد الأقفال،
- * قفل المهمة والتأكد من الملكية الكاملة، القرار الصافي (`pdfPublishDecision`) — ورفضه بيرجّع
- * المعاملة كلها من غير كتابة — ثم قفل المحاولة، إدراج الأثر، تحويل المحاولة لـ `published`،
- * وتحويل المهمة لـ `ready` مع `ready_until` = `expires_at` بتاع الأثر وتفريغ أعمدة التأجير. الأثر
- * بيتسجّل قبل ما المحاولة والمهمة يتحركوا، فقيد `invoice_pdf_one_ready` والحراسات هم اللي بيفرضوا
- * إن التلاتة بيتحركوا مع بعض.
+ * خطوات المعاملة بالترتيب: قفل المصادر `FOR SHARE` بترتيب القبول، قفل المهمة والتأكد من الملكية
+ * الكاملة، قفل المحاولة — كل الأقفال اللي ممكن تستنّى الأول — وبعدها قراءة الحقائق، عشان أي قيمة
+ * أو ساعة تتحسب قبل انتظار قفل تبقى من وقت سبق التغيير. الملكية بتتقر قبل أي حقيقة تتقرأ، فمهمة
+ * مش مملوكة `lost_lease` من غير ما أي مصدر يُقرأ. بعدها القرار الصافي (`pdfPublishDecision`) —
+ * ورفضه بيرجّع المعاملة كلها من غير كتابة — ثم إدراج الأثر، تحويل المحاولة لـ `published`، وتحويل
+ * المهمة لـ `ready` مع `ready_until` = `expires_at` بتاع الأثر وتفريغ أعمدة التأجير. الأثر بيتسجّل
+ * قبل ما المحاولة والمهمة يتحركوا، فقيد `invoice_pdf_one_ready` والحراسات هم اللي بيفرضوا إن التلاتة
+ * بيتحركوا مع بعض. آخر خطوة قبل الرد: مقارنة الاشتراك بالساعة تاني (`assertSubscriptionLive`)،
+ * لأن القفل بيوقف التغيير مش الوقت.
  *
  * أي خطوة ما ترجّعش صف بترمي `PdfPublishMiss` فالمعاملة كلها بترجع، والرد بيتبني من إعادة قراءة
- * في معاملة جديدة. `DatabaseError` من المعاملة — بما فيه إقرار `COMMIT` ضايع — بيتحل بنفس إعادة
- * القراءة: `own_success` لو النشر ظاهر، وإلا الخطأ الأصلي بيرجع زي ما هو؛ عمره ما بيتحول لـ
- * `lost_lease` أو رفض.
+ * في معاملة جديدة. وأي خطأ تاني من المعاملة — استثناء قاعدة، أو خطأ نقل واصل من الـ driver لأن
+ * إقرار `COMMIT` ضايع وبيوصل `Error` عادي — بيتحل بنفس إعادة القراءة: `own_success` لو النشر
+ * ظاهر، وإلا نفس الخطأ بيرجع؛ عمره ما بيتحول لـ `lost_lease` أو رفض.
  *
  * @param db قاعدة البيانات
  * @param ids مولّد المعرّفات
  * @param request هوية التأجير ومعرّف المحاولة وما بيتسجّل مع الأثر والمصادر
- * @returns `applied`، أو `own_success` لو الأثر منشور قبل كده بنفس السياج ونفس الحمولة، أو
+ * @returns `applied`، أو `own_success` لو الأثر منشور قبل كده بنفس الهوية ونفس الحمولة، أو
  *   `refused` بسبب واحد، أو `lost_lease` في أي حالة تانية
  */
 export async function publishPdfArtifact(
@@ -83,21 +86,21 @@ export async function publishPdfArtifact(
   try {
     return await db.withTenant(request.job.clinicId, async (tx) => {
       await lockPublishSources(tx, request.job, request.sources);
-      const facts = await readPublishFacts(tx, request.job, request.sources);
       await lockOwnedJob(tx, request.job);
+      await lockUploadedAttempt(tx, request);
+      const facts = await readPublishFacts(tx, request.job, request.sources);
       if (facts === null) throw new PdfPublishMiss(undefined);
       const decision = pdfPublishDecision(facts);
       if (decision !== "publish") throw new PdfPublishMiss(decision);
-      await lockUploadedAttempt(tx, request);
       const expiresAt = await insertReadyArtifact(tx, request, payload);
       await markAttemptPublished(tx, request);
       await markJobReady(tx, request.job, expiresAt);
+      await assertSubscriptionLive(tx, request.job);
       return { kind: "applied" };
     });
   } catch (error) {
     if (error instanceof PdfPublishMiss) return answerMiss(db, request, payload, error.reason);
-    if (error instanceof DatabaseError) return answerDatabaseError(db, request, payload, error);
-    throw error;
+    return answerAfterError(db, request, payload, error);
   }
 }
 
@@ -187,11 +190,27 @@ async function markJobReady(tx: Tx, job: PdfPublishJob, expiresAt: string): Prom
 }
 
 /**
+ * المقارنة الأخيرة قبل الرد: القفل بيوقف التغيير مش الوقت. الحقائق اتقرت والاشتراك ساري، بس
+ * الكتابة الأخيرة على المهمة ممكن تستنّى على صف `invoice_pdf_capacity` العالمي عبر مشغّل القيد
+ * `invoice_pdf_capacity_change`، وفي الأثناء `expires_at` ممكن يعدي. الحالة والمالية ما بيتغيروش في
+ * النافذة دي — المعاملة ماسكة `clinics FOR SHARE` والمنصة بتاخد `clinics FOR UPDATE` قبل ما تلمس
+ * `clinic_features` — فالاشتراك ضد الساعة هو اللي ممكن يتغيّر لوحده. مش ساري بيرمي إخفاق بسبب
+ * `ineligible`، فالمعاملة كلها بترجع والرد `refused`. جملة قراءة مش قفل: القفل على العيادة
+ * ماسوك من `lockPublishSources`، والساعة هنا اتحسبت بعد كل انتظار.
+ */
+async function assertSubscriptionLive(tx: Tx, job: PdfPublishJob): Promise<void> {
+  const [row] = await tx.execute<{ live: boolean }>(
+    sql`SELECT (expires_at>clock_timestamp()) AS live FROM clinics WHERE id=${job.clinicId}::uuid`,
+  );
+  if (row?.live !== true) throw new PdfPublishMiss("ineligible");
+}
+
+/**
  * بعد الإخفاق: إعادة القراءة بتجاوب `own_success` بس لو الحالة المسجّلة هي اللي النداء ده كان
- * هيكتبها — المهمة `ready` بنفس السياج ومفرّغة من أعمدة التأجير، و`ready_until` هي `expires_at`
- * بتاع الأثر، والمحاولة `published` بنفس السياج، والأثر `ready` لنفس المحاولة وبنفس الحمولة —
- * وده تأكيد تاريخ حتى لو المصادر بقت قديمة أو العيادة مش مؤهلة. غير كده الرد بالسبب اللي
- * الإخفاق حمله، أو `lost_lease` لو ما حملش سبب.
+ * هيكتبها — المهمة `ready` بنفس الهوية الكاملة والسياج ومفرّغة من أعمدة التأجير، و`ready_until` هي
+ * `expires_at` بتاع الأثر، والمحاولة `published` بنفس السياج، والأثر `ready` لنفس المحاولة وبنفس
+ * الحمولة — وده تأكيد تاريخ حتى لو المصادر بقت قديمة أو العيادة مش مؤهلة. غير كده الرد بالسبب
+ * اللي الإخفاق حمله، أو `lost_lease` لو ما حملش سبب.
  */
 async function answerMiss(
   db: Database,
@@ -205,21 +224,29 @@ async function answerMiss(
 }
 
 /**
- * بعد `DatabaseError` (ومنه إقرار `COMMIT` ضايع): نفس إعادة القراءة. النشر ظاهر يبقى `own_success`؛
- * غير كده الخطأ الأصلي بيرجع بنفس الـobject. استثناء القاعدة عمره ما بيتحول لـ `lost_lease`
- * أو رفض، ولو إعادة القراءة نفسها رمت، خطؤها بيوصل زي ما هو.
+ * بعد أي خطأ تاني رمته المعاملة: نفس إعادة القراءة. النشر ظاهر يبقى `own_success`؛ غير كده نفس
+ * الـobject بيرجع زي ما هو. الخطأ مش لازم يبقى `DatabaseError`: لما الـ `COMMIT` ينزل وردّه
+ * يضيع، الـ driver بيرمي `Error` عادي (`CONNECTION_CLOSED`)، لأن `asDatabaseError` بيبني
+ * `DatabaseError` من أعطال القاعدة اللي البلّغت عنها بس. استثناء عمره ما بيتحول لـ `lost_lease` أو
+ * رفض، ولو إعادة القراءة نفسها رمت، خطؤها بيوصل زي ما هو.
  */
-async function answerDatabaseError(
+async function answerAfterError(
   db: Database,
   request: PdfPublishRequest,
   payload: PdfArtifactPayload,
-  error: DatabaseError,
+  error: unknown,
 ): Promise<PdfPublishAnswer> {
   const again = await rereadPublication(db, request, payload);
   if (again.kind === "own_success") return again;
   throw error;
 }
 
+/**
+ * إعادة القراءة بتجاوب `own_success` للنشر ده بالظبط: الهوية الكاملة — الفاتورة وإصدارها وهوية
+ * الرسم، وثابتة بعد القبول، فقيمة تانية معناها إن النداء ده مش بتاع النشر ده — مع السياج،
+ * والمحاولة `published`، والأثر `ready` بنفس الحمولة و`ready_until` = `expires_at`. حقائق المصادر
+ * الحالية مش هنا عمدًا: إعادة نداء مشروع لنشر اتكتب قبل كده لازم تتأكد حتى لو المصادر اتغيّرت بعده.
+ */
 async function rereadPublication(
   db: Database,
   request: PdfPublishRequest,
@@ -229,6 +256,8 @@ async function rereadPublication(
   return db.withTenant(job.clinicId, async (tx) => {
     const rows = await tx.execute<{ own: boolean }>(sql`SELECT (
         j.status='ready' AND j.attempt=${job.attempt} AND j.fence=${String(job.fence)}
+        AND j.invoice_id=${job.invoiceId}::uuid AND j.invoice_version=${job.invoiceVersion}
+        AND j.render_revision=${job.renderRevision}
         AND j.clinic_slot IS NULL AND j.lease_token IS NULL AND j.lease_until IS NULL
         AND j.deadline_at IS NULL AND j.next_attempt_at IS NULL AND j.error_code IS NULL
         AND j.cleanup_due_at IS NULL AND j.ready_until=a.expires_at
