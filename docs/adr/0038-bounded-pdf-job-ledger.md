@@ -198,16 +198,19 @@ means "confirmed retired", never "retired by this caller".
 
 Publication is checked. It takes the lease identity, the rendered patient and branch, and the
 trusted renderer revision. One tenant transaction locks `patients`, `invoices`, `branches` and
-`clinics` `FOR SHARE` in admission's order, reads every fact in one statement after those locks,
-then locks the job `FOR UPDATE` and the uploaded attempt `FOR UPDATE`. A liveness or clock value
-is always read in a statement of its own after a lock, because a value computed inside a locking
-statement predates a lock wait. The finance feature is read after the clinic lock, because the
-platform locks `clinics FOR UPDATE` before it changes `clinic_features`. Ownership, including
-the lease token on the post-lock row, is decided before currentness. `pdfPublishDecision`, a pure
-function, answers `publish` or refuses with `ineligible`, `renderer_mismatch` or `stale`, in that
-order; a refusal rolls back and writes nothing. `FOR SHARE` blocks the branding and status updates
-that bump `pdf_display_revision` without serializing unrelated invoices; `FOR KEY SHARE` would not
-block them and `FOR UPDATE` would serialize them.
+`clinics` `FOR SHARE` in admission's order, then the job `FOR UPDATE`, then the uploaded attempt
+`FOR UPDATE`, and only then reads every fact in one statement. Ownership, including the lease
+token on the post-lock row, is decided before currentness: an unowned job is answered without one
+fact being read. A liveness or clock value is always read in a statement of its own after every
+lock the transaction can wait on, because a value computed inside a locking statement, or before a
+later lock wait, predates that wait. The finance feature is read after the clinic lock, because
+the platform locks `clinics FOR UPDATE` before it changes `clinic_features`. `pdfPublishDecision`,
+a pure function, answers `publish` or refuses with `ineligible`, `renderer_mismatch` or `stale`,
+in that order; a refusal rolls back and writes nothing. A lock stops changes, not time: the
+subscription is therefore compared with the database clock once more after the last write, which
+can wait for the capacity row, immediately before the commit. `FOR SHARE` blocks the branding and
+status updates that bump `pdf_display_revision` without serializing unrelated invoices;
+`FOR KEY SHARE` would not block them and `FOR UPDATE` would serialize them.
 
 The follow-ups are composed in P4b-3b: `stale` leads to `supersede`, `ineligible` to
 `recordFailure(…, "cancelled")`, and `renderer_mismatch` to no write at all. A worker never
@@ -216,14 +219,21 @@ supersedes a job that another renderer deployment admitted. By the owner's decis
 `error_code='cancelled'` through the existing failure path, which releases slot and capacity
 without a migration.
 
-A `DatabaseError`, including a lost `COMMIT` acknowledgement, is followed by the same fresh
-reread: `own_success` only when this exact publication is visible, otherwise the original error is
-rethrown. A database exception never answers `lost_lease` or a failure.
+Any error thrown by the publication transaction is followed by the same fresh reread:
+`own_success` only when this exact publication is visible, meaning the whole lease identity
+including the immutable invoice id, invoice version and render revision, otherwise the original
+error is rethrown. The reread is not limited to `DatabaseError`. A lost `COMMIT` acknowledgement
+arrives from the driver as a plain error (`CONNECTION_CLOSED`), because `withTenant` converts only
+server-reported failures. An exception never answers `lost_lease`, a refusal or a failure, and
+never downgrades a committed publication.
 
 `writer_stopped_at` is written by exactly two paths: `markUploaded`, because the single
 acknowledged PUT completed, and `markUnsent`, because the allocation was aborted before any PUT
 was sent (`allocated → unknown`). `markUnknown` leaves it null and schedules a cleanup recheck.
-The `0077` check then keeps every unproven row out of `deleting`.
+The `0077` check then keeps every unproven row out of `deleting`. Each of the three writes
+confirms on its reread only the exact row it would have written: an `uploaded` row with the stamp,
+an `unknown` row with it, and an `unknown` row without it. A row another write produced is
+answered `lost_lease`.
 
 `allocateUpload` requires the full job fence including the lease token for its insert and for a
 live reuse. Claims and allocations return database-clock remaining durations, `deadlineRemainingMs`
