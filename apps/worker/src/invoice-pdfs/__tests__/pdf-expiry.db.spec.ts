@@ -242,6 +242,25 @@ describe("PgPdfExpiryStore (A9)", () => {
     ).toEqual({ kind: "expire" });
   });
 
+  it("answers gone and writes nothing when expire is called on an artifact that is not due", async () => {
+    const world = seedWorld();
+    const bundle = seedReadyBundle(world, { expiresInSeconds: 3600 });
+    const beforeJob = readFullJob(world.clinicId, bundle.jobId);
+    const beforeUpload = readFullUpload(world.clinicId, bundle.uploadId);
+    const beforeArtifact = readFullArtifact(world.clinicId, bundle.artifactId);
+
+    expect(
+      await expiry.expire(world.clinicId, {
+        jobId: bundle.jobId,
+        uploadId: bundle.uploadId,
+        artifactId: bundle.artifactId,
+      }),
+    ).toEqual({ kind: "gone" });
+    expect(readFullJob(world.clinicId, bundle.jobId)).toEqual(beforeJob);
+    expect(readFullUpload(world.clinicId, bundle.uploadId)).toEqual(beforeUpload);
+    expect(readFullArtifact(world.clinicId, bundle.artifactId)).toEqual(beforeArtifact);
+  });
+
   it("re-reads facts after waiting on the job lock", async () => {
     const world = seedWorld();
     const bundle = seedReadyBundle(world, { expiresInSeconds: -60 });

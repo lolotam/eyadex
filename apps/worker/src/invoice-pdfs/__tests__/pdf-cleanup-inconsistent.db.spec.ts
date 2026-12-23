@@ -9,6 +9,7 @@ import { createPdfEvidenceSweep } from "../sweep-pdf-evidence.ts";
 import {
   makeFakeBlobs,
   readFullArtifact,
+  readFullJob,
   readFullUpload,
   seedCleanupArtifact,
   seedCleanupUpload,
@@ -176,5 +177,13 @@ describe("PgPdfCleanupStore.advanceUpload inconsistent shapes (R3)", () => {
     expect(blobs.deletes).toHaveLength(0);
     expect(blobs.existsCalls).toHaveLength(0);
     expect(readFullUpload(world.clinicId, uploadId)).toEqual(before);
+
+    const jobAfterFirst = readFullJob(world.clinicId, jobId);
+    const secondReport = await createPdfEvidenceSweep({ expiry, cleanup, blobs }).sweep(
+      world.clinicId,
+      new AbortController().signal,
+    );
+    expect(secondReport).toMatchObject({ jobsVisited: 0, anomalies: 0, markersMoved: 0 });
+    expect(readFullJob(world.clinicId, jobId)).toEqual(jobAfterFirst);
   });
 });

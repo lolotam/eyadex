@@ -137,6 +137,11 @@ describe("PgPdfCleanupStore.advanceUpload (A9)", () => {
       cleanup_due_at: beforeExpired.cleanup_due_at,
       updated_at: beforeExpired.updated_at,
     }).toEqual(beforeExpired);
+    expect(await cleanup.advanceUpload(world.clinicId, expired, DELAYS)).toEqual({
+      kind: "left",
+      reason: "waiting",
+    });
+    expect(readFullUpload(world.clinicId, expired)).toEqual(afterExpired);
 
     expect(await cleanup.advanceUpload(world.clinicId, future, DELAYS)).toEqual({
       kind: "left",

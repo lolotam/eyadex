@@ -171,4 +171,24 @@ describe("createPdfEvidenceSweep failures and aborts", () => {
     expect(base.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
     expect(base.cleanup.settleJob).not.toHaveBeenCalled();
   });
+
+  it("rejects with signal.reason when delete aborts and then throws pdf_store_unavailable", async () => {
+    const clinicId = randomUUID();
+    const jobId = randomUUID();
+    const uploadId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const base = makeBase(clinicId, [jobId], uploadId);
+    vi.mocked(base.blobs.delete).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw new PdfCauseError("pdf_store_unavailable");
+    });
+
+    const { sweep } = createPdfEvidenceSweep(base);
+    await expect(sweep(clinicId, controller.signal)).rejects.toBe(reason);
+    expect(base.blobs.exists).not.toHaveBeenCalled();
+    expect(base.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
+    expect(base.cleanup.finishDeletion).not.toHaveBeenCalled();
+    expect(base.cleanup.settleJob).not.toHaveBeenCalled();
+  });
 });

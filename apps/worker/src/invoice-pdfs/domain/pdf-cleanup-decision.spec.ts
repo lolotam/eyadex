@@ -128,9 +128,14 @@ describe("pdfUploadCleanupDecision", () => {
     ).toEqual({ kind: "leave", reason: "live" });
     expect(
       pdfUploadCleanupDecision(
-        facts({ state: "allocated", liveAttempt: false, deadlinePassed: true, due: false }),
+        facts({ state: "allocated", liveAttempt: false, deadlinePassed: true, due: true }),
       ),
     ).toEqual({ kind: "unproven" });
+    expect(
+      pdfUploadCleanupDecision(
+        facts({ state: "allocated", liveAttempt: false, deadlinePassed: true, due: false }),
+      ),
+    ).toEqual({ kind: "leave", reason: "waiting" });
     expect(
       pdfUploadCleanupDecision(
         facts({ state: "allocated", liveAttempt: false, deadlinePassed: false, due: true }),
