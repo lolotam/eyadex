@@ -74,8 +74,9 @@ function delayOr(value: number | undefined, fallback: number): number {
 }
 
 /**
- * إشارة واقفة بتوقف الزيارة فورًا بسببها، ومن غير تصنيف: بيتفحص قبل كل مرشّح وكل محاولة
- * وبعد كل نداء مخزن منتظر، فما بيتنادى حاجة بعده — لا تسوية ولا محاولة تانية.
+ * إشارة واقفة بتوقف الزيارة فورًا بسببها، ومن غير تصنيف: بيتفحص عند دخول الزيارة قبل
+ * أي قراءة، وقبل كل مرشّح وكل محاولة، وبعد كل نداء مخزن منتظر، فما بيتنادى حاجة بعده —
+ * لا تسوية ولا محاولة تانية.
  */
 function assertNotAborted(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason;
@@ -102,6 +103,7 @@ export function createPdfEvidenceSweep(deps: PdfEvidenceSweepDeps): PdfEvidenceS
   };
   return {
     async sweep(clinicId, signal) {
+      assertNotAborted(signal);
       const report = zeroReport();
       await expireDueArtifacts(deps.expiry, clinicId, report, signal);
       await visitDueJobs(deps, delays, clinicId, report, signal);

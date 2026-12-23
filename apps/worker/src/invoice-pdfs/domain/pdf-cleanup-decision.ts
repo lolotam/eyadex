@@ -64,10 +64,14 @@ export type PdfUploadCleanupDecision =
  * مش بتثبت إن الـ PUT ما تركش كائن أو مش هينزل واحد متأخر. الصف ده بيتنعَد له (`unproven`)
  * بدل ما يتحذف.
  *
- * الأشكال اللي القاعدة بترفض تحذفها بتسيبها `inconsistent`: صف `unknown` مختم ورا أثر
- * `ready` (`invoice_pdf_upload_cleanup_guard` بيرفضه)، وصف `published` من غير الختم (قيد
- * `writer_stopped_at`). الجملة المرفوضة كانت هتفشّل مسح العيادة كلها عند الصف ده كل زيارة،
- * فالقاعدة بتقف قبلها وتحسبه شذوذ.
+ * الأشكال اللي القاعدة بترفض تحذفها، أو اللي مفيش كتابة من الخطوة بتوصلها، بتسيبها
+ * `inconsistent`: صف `unknown` مختم ورا أثر `ready` (`invoice_pdf_upload_cleanup_guard`
+ * بيرفضه)، وصف `published` من غير الختم (قيد `writer_stopped_at`)، وصف `allocated` مختم.
+ * الختم على صف `allocated` مفيش حاجة بتكتبه النهاردة، بس القرار ما بيعتمدش على ده:
+ * إعادة الفحص (`scheduleRecheck` في `persistence/pg-pdf-cleanup-advance.ts`) بتكتب الصفوف
+ * غير المختمة بس، فقرار `unproven` لصف مختم كان هيكتب جملة ما بتماثلش أي صف وترجّع
+ * `TypeError`. الجملة دي كانت هتفشّل مسح العيادة كلها عند الصف ده كل زيارة، فالقرار
+ * بيقف قبلها ويحسبه شذوذ.
  *
  * @param facts الحقائق كما قُرئت بعد الأقفال
  * @returns القرار: `delete` أو `retire_and_delete` أو `resume` أو `unproven` أو `leave` بسبب واحد
@@ -79,6 +83,8 @@ export function pdfUploadCleanupDecision(facts: PdfUploadCleanupFacts): PdfUploa
     case "deleting":
       return facts.due ? { kind: "resume" } : { kind: "leave", reason: "waiting" };
     case "allocated":
+      // The recheck writes only unstamped rows: a stamped one has no write the step could reach.
+      if (facts.writerStopped) return { kind: "leave", reason: "inconsistent" };
       if (facts.liveAttempt) return { kind: "leave", reason: "live" };
       return facts.deadlinePassed ? { kind: "unproven" } : { kind: "leave", reason: "waiting" };
     case "unknown":
