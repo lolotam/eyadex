@@ -184,6 +184,57 @@ The renderer, poller, sweeper, producers, HTTP answers, download path and activa
 unimplemented and under their existing HOLDs. No migration, worker registration or deployment
 is included.
 
+## P4b-3a: fenced supersession and checked publication
+
+Still unregistered: `PgPdfJobStore` and `PgPdfArtifactLedger` gain operations, and nothing
+imports them outside tests. Every operation runs as `eyadex_app` through `withTenant`. No
+migration, worker registration or deployment is included.
+
+`supersede` retires the caller's own live job when its inputs are stale. It requires the
+complete live fence after the job lock and repeats it on the write, so an old caller can never
+retire a newer attempt. The row becomes `superseded` at fence plus one with its lease, slot and
+schedule cleared; evidence stays. Admission writes the same tuple, so `own_success` on the reread
+means "confirmed retired", never "retired by this caller".
+
+Publication is checked. It takes the lease identity, the rendered patient and branch, and the
+trusted renderer revision. One tenant transaction locks `patients`, `invoices`, `branches` and
+`clinics` `FOR SHARE` in admission's order, reads every fact in one statement after those locks,
+then locks the job `FOR UPDATE` and the uploaded attempt `FOR UPDATE`. A liveness or clock value
+is always read in a statement of its own after a lock, because a value computed inside a locking
+statement predates a lock wait. The finance feature is read after the clinic lock, because the
+platform locks `clinics FOR UPDATE` before it changes `clinic_features`. Ownership, including
+the lease token on the post-lock row, is decided before currentness. `pdfPublishDecision`, a pure
+function, answers `publish` or refuses with `ineligible`, `renderer_mismatch` or `stale`, in that
+order; a refusal rolls back and writes nothing. `FOR SHARE` blocks the branding and status updates
+that bump `pdf_display_revision` without serializing unrelated invoices; `FOR KEY SHARE` would not
+block them and `FOR UPDATE` would serialize them.
+
+The follow-ups are composed in P4b-3b: `stale` leads to `supersede`, `ineligible` to
+`recordFailure(…, "cancelled")`, and `renderer_mismatch` to no write at all. A worker never
+supersedes a job that another renderer deployment admitted. By the owner's decision of
+2026-12-23, a job whose clinic is suspended, expired or without finance ends `cancelled` with
+`error_code='cancelled'` through the existing failure path, which releases slot and capacity
+without a migration.
+
+A `DatabaseError`, including a lost `COMMIT` acknowledgement, is followed by the same fresh
+reread: `own_success` only when this exact publication is visible, otherwise the original error is
+rethrown. A database exception never answers `lost_lease` or a failure.
+
+`writer_stopped_at` is written by exactly two paths: `markUploaded`, because the single
+acknowledged PUT completed, and `markUnsent`, because the allocation was aborted before any PUT
+was sent (`allocated → unknown`). `markUnknown` leaves it null and schedules a cleanup recheck.
+The `0077` check then keeps every unproven row out of `deleting`.
+
+`allocateUpload` requires the full job fence including the lease token for its insert and for a
+live reuse. Claims and allocations return database-clock remaining durations, `deadlineRemainingMs`
+and `uploadRemainingMs`, for the monotonic budgets of P4b-3b; the `Date` fields remain evidence
+only.
+
+`own_success` for a committed retry accepts `updated_at + delay − 1 s ≤ next_attempt_at ≤
+updated_at + delay` (#199). The schedule expression is evaluated before the job-clock trigger
+stamps `updated_at`, so a genuine write can only be earlier. The upper bound, the other tier and a
+missing schedule are still rejected exactly.
+
 ## Release boundary (unchanged)
 
 The [isolation checks](../specs/invoice-pdf-ledger-isolation.md) support the rollout gap.
