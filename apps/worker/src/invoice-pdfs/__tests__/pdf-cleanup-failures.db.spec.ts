@@ -86,4 +86,24 @@ describe("PgPdfExpiryStore and PgPdfCleanupStore failure wrapping", () => {
       rangeError,
     );
   });
+
+  it("wraps a real PostgreSQL invalid-uuid error as pdf_db_unavailable without leaking details in message", async () => {
+    const clinicId = randomUUID();
+    const badId = "not-a-uuid";
+    const expiry = new PgPdfExpiryStore(app);
+
+    const failure = await expiry
+      .expire(clinicId, { jobId: badId, uploadId: randomUUID(), artifactId: randomUUID() })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(PdfCauseError);
+    const pdfError = failure as PdfCauseError;
+    expect(pdfError.pdfCause).toBe("pdf_db_unavailable");
+    expect(pdfError.message).toBe("pdf_db_unavailable");
+    expect(String(pdfError)).toBe("PdfCauseError: pdf_db_unavailable");
+    expect(pdfError.message).not.toContain(badId);
+    expect(pdfError.message).not.toContain(clinicId);
+    expect(pdfError.message).not.toMatch(/select|update|invoice_pdf/i);
+    expect((pdfError.cause as { code?: string } | undefined)?.code).toBe("22P02");
+  });
 });

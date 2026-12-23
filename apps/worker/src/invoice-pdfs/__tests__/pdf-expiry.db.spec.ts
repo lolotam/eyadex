@@ -70,14 +70,14 @@ describe("PgPdfExpiryStore (A9)", () => {
     expect(second).toEqual({ kind: "gone" });
   });
 
-  it("expires an artifact exactly at its expiry timestamp", async () => {
+  it("expires an artifact seeded at its expiry time, which the clock has passed when expire runs", async () => {
     const world = seedWorld();
     const bundle = seedReadyBundle(world, { expiresInSeconds: 0 });
-    const decision = await expiry.expire(world.clinicId, {
-      jobId: bundle.jobId,
-      uploadId: bundle.uploadId,
-      artifactId: bundle.artifactId,
-    });
+    const due = await expiry.dueArtifacts(world.clinicId, PDF_SWEEP_PAGE);
+    expect(due).toEqual([
+      { jobId: bundle.jobId, uploadId: bundle.uploadId, artifactId: bundle.artifactId },
+    ]);
+    const decision = await expiry.expire(world.clinicId, due[0]!);
     expect(decision).toEqual({ kind: "expire" });
     expect(readFullArtifact(world.clinicId, bundle.artifactId).state).toBe("expired");
     expect(readFullJob(world.clinicId, bundle.jobId).status).toBe("expired");

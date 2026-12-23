@@ -15,6 +15,8 @@ import {
 import {
   cancelSyntheticActiveJobs,
   insertJob,
+  owner,
+  q,
   retryWaitJob,
   secondsFromDbNow,
   seedWorld,
@@ -209,5 +211,29 @@ describe("PgPdfCleanupStore dueJobs and settleJob (A9)", () => {
     expect(readFullJob(world.otherClinicId, foreign.jobId)).toEqual(beforeJob);
     expect(readFullUpload(world.otherClinicId, foreign.uploadId)).toEqual(beforeUpload);
     expect(readFullArtifact(world.otherClinicId, foreign.artifactId)).toEqual(beforeArtifact);
+  });
+
+  it("orders dueJobs by ascending id when cleanup_due_at timestamps tie to the microsecond", async () => {
+    const world = seedWorld();
+    const fixedDue = "2026-01-01 00:00:00.123456+00";
+    const [smallerId, largerId] = [randomUUID(), randomUUID()].sort();
+
+    for (const [index, id] of [largerId!, smallerId!].entries()) {
+      owner(`INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,
+          status,attempt,retry_count,fence,clinic_slot,created_at,updated_at)
+        VALUES (${q(world.clinicId)},${q(id)},${q(world.invoiceId)},${500 + index},'typst:1:1:1',
+          'queued',0,0,0,${index + 1},clock_timestamp(),clock_timestamp());
+        ALTER TABLE invoice_pdf_jobs DISABLE TRIGGER invoice_pdf_job_guard;
+        UPDATE invoice_pdf_jobs SET status='failed',attempt=1,fence=1,lease_token=NULL,
+          lease_until=NULL,deadline_at=NULL,next_attempt_at=NULL,clinic_slot=NULL,ready_until=NULL,
+          cleanup_due_at=${q(fixedDue)}::timestamptz,error_code='store_unavailable'
+        WHERE clinic_id=${q(world.clinicId)} AND id=${q(id)};
+        ALTER TABLE invoice_pdf_jobs ENABLE TRIGGER invoice_pdf_job_guard;`);
+    }
+
+    const firstRow = readFullJob(world.clinicId, largerId!);
+    const secondRow = readFullJob(world.clinicId, smallerId!);
+    expect(firstRow.cleanup_due_at).toBe(secondRow.cleanup_due_at);
+    expect(await cleanup.dueJobs(world.clinicId, PDF_SWEEP_PAGE)).toEqual([smallerId, largerId]);
   });
 });

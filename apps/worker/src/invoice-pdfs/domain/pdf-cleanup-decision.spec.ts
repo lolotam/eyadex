@@ -91,7 +91,36 @@ describe("pdfUploadCleanupDecision", () => {
     });
   });
 
-  it("handles allocated rows by liveAttempt then deadlinePassed", () => {
+  it("handles allocated rows by writerStopped, liveAttempt then deadlinePassed", () => {
+    for (const liveAttempt of [true, false]) {
+      for (const due of [true, false]) {
+        for (const deadlinePassed of [true, false]) {
+          expect(
+            pdfUploadCleanupDecision(
+              facts({
+                state: "allocated",
+                writerStopped: true,
+                artifact: null,
+                jobTerminal: true,
+                liveAttempt,
+                due,
+                deadlinePassed,
+              }),
+            ),
+          ).toEqual({ kind: "leave", reason: "inconsistent" });
+        }
+      }
+    }
+    expect(
+      pdfUploadCleanupDecision(
+        facts({
+          state: "allocated",
+          writerStopped: true,
+          artifact: "ready",
+          jobTerminal: true,
+        }),
+      ),
+    ).toEqual({ kind: "leave", reason: "inconsistent" });
     expect(
       pdfUploadCleanupDecision(
         facts({ state: "allocated", liveAttempt: true, deadlinePassed: true, due: true }),

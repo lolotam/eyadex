@@ -117,7 +117,7 @@ describe("createPdfEvidenceSweep failures and aborts", () => {
     },
   );
 
-  it("rejects with signal.reason before the first expiry candidate and calls nothing further", async () => {
+  it("rejects with signal.reason before its first read and calls nothing further", async () => {
     const clinicId = randomUUID();
     const reason = new PdfCauseError("pdf_lease_aborted");
     const controller = new AbortController();
@@ -128,6 +128,7 @@ describe("createPdfEvidenceSweep failures and aborts", () => {
 
     const { sweep } = createPdfEvidenceSweep(base);
     await expect(sweep(clinicId, controller.signal)).rejects.toBe(reason);
+    expect(base.expiry.dueArtifacts).not.toHaveBeenCalled();
     expect(base.expiry.expire).not.toHaveBeenCalled();
     expect(base.cleanup.dueJobs).not.toHaveBeenCalled();
   });
