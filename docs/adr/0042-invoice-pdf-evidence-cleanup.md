@@ -36,9 +36,11 @@ through one transaction: locks in the order job, upload, artifact, the facts rea
 pure rule, and at most one transition. The rule gives a `deleting` row that is due a resume, a stamped row
 in `unknown`, `uploaded` or behind an `expired` artifact a deletion, a `published` row behind a `ready`
 artifact of a terminal job a retirement and a deletion, an unstamped row that is no longer live a recheck,
-and everything else a reason to leave it. A shape the database would refuse to delete is one of those
-reasons: it is counted and never blocks the sweep of its clinic. Two sweepers therefore never take the
-same row, and a row whose facts changed while the step waited is decided on what it reads then.
+and everything else a reason to leave it. A shape the database would refuse to delete, or that no write of
+the step could lawfully reach, is one of those reasons: it is counted and never blocks the sweep of its
+clinic. Two sweepers therefore never begin the same row, and a deletion already begun may be resumed by
+both at once, which is harmless: the store calls are idempotent and only one of them finishes the row. A
+row whose facts changed while the step waited is decided on what it reads then.
 
 **Deletion proves absence.** The transition to `deleting` is committed with a bounded reconciliation time
 before any store call. The key is recomputed from the clinic, job and upload ids, and nothing is sent when
