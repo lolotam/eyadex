@@ -193,7 +193,7 @@ export interface PdfMarkerUploadFacts {
  * @param uploads حقائق محاولات المهمة
  * @param now عيّنة ساعة القاعدة تحت قفل المهمة
  * @returns أقرب وقت: نفس النسخة اللي اتختارت من `uploads`، أو `now` نفسه، أو نسخة جديدة
- *   للاستثناء؛ أو `null` لو مفيش محاولة بتستاهل زيادة تانية
+ *   للاستثناء؛ أو `null` لو مفيش محاولة بتستاهل زيارة تانية
  */
 export function pdfJobMarkerDueAt(
   uploads: readonly PdfMarkerUploadFacts[],
