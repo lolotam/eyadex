@@ -191,4 +191,55 @@ describe("createPdfEvidenceSweep failures and aborts", () => {
     expect(base.cleanup.finishDeletion).not.toHaveBeenCalled();
     expect(base.cleanup.settleJob).not.toHaveBeenCalled();
   });
+
+  it("rejects when dueArtifacts aborts and returns empty without calling expire", async () => {
+    const clinicId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const base = makeBase(clinicId, [randomUUID()], randomUUID());
+    vi.mocked(base.expiry.dueArtifacts).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return [];
+    });
+
+    await expect(createPdfEvidenceSweep(base).sweep(clinicId, controller.signal)).rejects.toBe(
+      reason,
+    );
+    expect(base.expiry.expire).not.toHaveBeenCalled();
+    expect(base.cleanup.dueJobs).not.toHaveBeenCalled();
+  });
+
+  it("rejects when expire aborts and returns expire without calling dueJobs", async () => {
+    const clinicId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const candidate = { jobId: randomUUID(), uploadId: randomUUID(), artifactId: randomUUID() };
+    const base = makeBase(clinicId, [randomUUID()], randomUUID());
+    vi.mocked(base.expiry.dueArtifacts).mockImplementationOnce(async () => [candidate]);
+    vi.mocked(base.expiry.expire).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return { kind: "expire" };
+    });
+
+    await expect(createPdfEvidenceSweep(base).sweep(clinicId, controller.signal)).rejects.toBe(
+      reason,
+    );
+    expect(base.cleanup.dueJobs).not.toHaveBeenCalled();
+  });
+
+  it("rejects when dueJobs aborts and returns empty without calling jobUploads", async () => {
+    const clinicId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const base = makeBase(clinicId, [randomUUID()], randomUUID());
+    vi.mocked(base.cleanup.dueJobs).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return [];
+    });
+
+    await expect(createPdfEvidenceSweep(base).sweep(clinicId, controller.signal)).rejects.toBe(
+      reason,
+    );
+    expect(base.cleanup.jobUploads).not.toHaveBeenCalled();
+  });
 });

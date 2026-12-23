@@ -88,6 +88,20 @@ describe("PgPdfScanStore markerlessJobs and restoreMarker (A9)", () => {
     expect(await scans.markerlessJobs(world.clinicId, PDF_SWEEP_PAGE)).toEqual(expected.sort());
   });
 
+  it("orders markerlessJobs by ascending id when inserted in descending order", async () => {
+    const world = seedWorld();
+    const largerId = "00000000-0000-4000-8000-0000000000ff";
+    const smallerId = "00000000-0000-4000-8000-000000000001";
+    for (const id of [largerId, smallerId]) {
+      seedTerminalJobWithId(world.clinicId, world.invoiceId, id, "failed", { cleanupDueAt: null });
+      seedCleanupUpload(world.clinicId, id, { state: "unknown", writerStopped: false });
+    }
+    expect(await scans.markerlessJobs(world.clinicId, PDF_SWEEP_PAGE)).toEqual([
+      smallerId,
+      largerId,
+    ]);
+  });
+
   it("orders markerlessJobs by ascending id and caps at 20 rows", async () => {
     const world = seedWorld();
     const [smallerId, largerId] = [randomUUID(), randomUUID()].sort();

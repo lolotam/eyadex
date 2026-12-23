@@ -78,12 +78,23 @@ describe("PgPdfProbeStore (A9)", () => {
       deadlineInSeconds: -10,
       createdAt: newerIso,
     });
-    // Excluded neighbours: live attempt, stamped unknown, future-deadline allocated, uploaded
+    // Excluded neighbours: live unknown, live expired allocated, stamped unknown, future-deadline allocated, uploaded
     seedCleanupUpload(world.clinicId, runJob, {
       attempt: 2,
       fence: 2,
       state: "unknown",
       writerStopped: false,
+    });
+    const runJobLiveAlloc = seedNonTerminalJob(world.clinicId, world.invoiceId, "running", {
+      attempt: 2,
+      fence: 2,
+    });
+    seedCleanupUpload(world.clinicId, runJobLiveAlloc, {
+      attempt: 2,
+      fence: 2,
+      state: "allocated",
+      writerStopped: false,
+      deadlineInSeconds: -10,
     });
     seedCleanupUpload(world.clinicId, runJob, {
       attempt: 3,
