@@ -9,13 +9,18 @@ export interface PdfJobFence {
   readonly leaseToken: string;
 }
 
-/** مهمة PDF مؤجرة مع هوية الفاتورة ومراجعة التوليد وموعدي التأجير والمهلة. */
+/** مهمة PDF مؤجرة مع هوية الفاتورة ومراجعة التوليد وموعدي التأجير والمهلة والمتبقي منها بساعة القاعدة. */
 export interface LeasedPdfJob extends PdfJobFence {
   readonly invoiceId: string;
   readonly invoiceVersion: number;
   readonly renderRevision: string;
   readonly leaseUntil: Date;
   readonly deadlineAt: Date;
+  /**
+   * المتبقي من المهلة بالمللي ثانية، محسوب في SQL في نفس `RETURNING` اللي كتب التأجير وبعده،
+   * بصفر كحد أدنى. ده اللي الميزانية الزمنية بتشتغل بيه؛ الـ `Date` فوق دليل بس.
+   */
+  readonly deadlineRemainingMs: number;
 }
 
 /** نتيجة الالتقاط: مهمة مؤجرة أو لا توجد مهمة مستحقة. */
@@ -50,4 +55,18 @@ export interface PdfJobStore {
    * @returns نتيجة التسجيل أو حالة التأجير بعد إعادة القراءة
    */
   recordFailure(fence: PdfJobFence, code: PdfFailureCode): Promise<PdfFenceAnswer>;
+
+  /**
+   * يُقاعد مهمة PDF حيّة يملكها النداء لما مدخلاتها تبقى قديمة: `running → superseded` بسياج
+   * زائد واحد، ومن غير إعادة محاولة ومن غير ما يخترع حالة أو رمز فشل.
+   *
+   * الكتابة بتتشترط بالسياج الكامل الحي بعد قفل صف المهمة، فنداء قديم ما يقدرش يُقاعد محاولة
+   * أحدث. أدلة الرفع والأثر ما بتتلمش. القبول بيكتب نفس الصف لما يُقاعد شغل قديم، فـ
+   * `own_success` معناها إن المهمة اتقاعدت بالشكل ده، مش إن النداء ده هو اللي تقاعدها.
+   *
+   * @param fence سياج المحاولة الكامل
+   * @returns `applied`، أو `own_success` لو المهمة `superseded` بالفعل بنفس المحاولة وسياج زائد
+   *   واحد، أو `lost_lease` في أي حالة تانية
+   */
+  supersede(fence: PdfJobFence): Promise<PdfFenceAnswer>;
 }

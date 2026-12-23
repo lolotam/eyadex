@@ -27,6 +27,22 @@ export function pdfRenderRevisions(renderRevision: string): PdfRenderRevisions {
 }
 
 /**
+ * يستخرج بادئة الـ renderer من هوية الرسم: النص اللي قبل أول نقطتين، كما خزّنته القاعدة.
+ *
+ * البادئة إعداد نشر مش جزء من مراجعات العرض؛ مقارنتها ببادئة الـ deployment الموثوقة هي اللي
+ * تمنع عامل يعرّض أو ينشر مهمة قبّلها deployment تاني. القيمة بتتحقق بنفس الطريق الأول: اللي مش
+ * بالشكل اللي بيشترطه الـ CHECK أو أطول من العمود بيرمي، فمفيش بادئة بتتسحب من هوية مش قانونية.
+ *
+ * @param renderRevision هوية الرسم كما خزّنتها قاعدة البيانات
+ * @returns نص البادئة قبل أول `:`
+ * @throws TypeError لو القيمة مش بالشكل اللي بيشترطه الـ CHECK أو أطول من العمود
+ */
+export function pdfRendererPrefix(renderRevision: string): string {
+  pdfRenderRevisions(renderRevision);
+  return renderRevision.slice(0, renderRevision.indexOf(":"));
+}
+
+/**
  * يقارن هوية الرسم بمراجعات العرض المقروءة. بادئة الـ renderer إعداد نشر ولا تُقارن هنا.
  * @param renderRevision هوية الرسم التي حملتها المهمة
  * @param revisions مراجعات العرض المقروءة من قاعدة البيانات

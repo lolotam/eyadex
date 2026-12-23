@@ -59,7 +59,30 @@ export function allocated(answer: PdfUploadAllocationAnswer) {
 
 export function expectedAllocation(row: UploadRow, state: ReusablePdfUploadState) {
   const uploadDeadlineAt = new Date(row.upload_deadline_at);
-  return { kind: "own_success", uploadId: row.id, uploadDeadlineAt, state };
+  return {
+    kind: "own_success",
+    uploadId: row.id,
+    uploadDeadlineAt,
+    uploadRemainingMs: expect.any(Number),
+    state,
+  };
+}
+
+export function expectUploadRemainingMs(
+  remainingMs: number,
+  row: UploadRow,
+  dbRemainingMs: number,
+): void {
+  expect(Number.isInteger(remainingMs)).toBe(true);
+  expect(remainingMs).toBeGreaterThanOrEqual(0);
+  expect(remainingMs).toBeLessThanOrEqual(60_000);
+  if (dbRemainingMs <= 0) {
+    expect(remainingMs).toBe(0);
+    expect(row.upload_deadline_at).toBeTruthy();
+  } else {
+    expect(remainingMs).toBeGreaterThan(0);
+    expect(Math.abs(remainingMs - dbRemainingMs)).toBeLessThan(5_000);
+  }
 }
 
 export const APPLIED = { kind: "applied" };

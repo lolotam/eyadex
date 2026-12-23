@@ -18,6 +18,7 @@ const job = (clinicId: string, attempt: number): LeasedPdfJob => ({
   fence: BigInt(attempt),
   deadlineAt: new Date(60_000),
   leaseUntil: new Date(60_000),
+  deadlineRemainingMs: 60_000,
 });
 const execute = async (_job: LeasedPdfJob, renderer: PdfModelRenderer) => {
   await renderer.render(model);
