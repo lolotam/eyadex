@@ -206,11 +206,15 @@ lock the transaction can wait on, because a value computed inside a locking stat
 later lock wait, predates that wait. The finance feature is read after the clinic lock, because
 the platform locks `clinics FOR UPDATE` before it changes `clinic_features`. `pdfPublishDecision`,
 a pure function, answers `publish` or refuses with `ineligible`, `renderer_mismatch` or `stale`,
-in that order; a refusal rolls back and writes nothing. A lock stops changes, not time: the
-subscription is therefore compared with the database clock once more after the last write, which
-can wait for the capacity row, immediately before the commit. `FOR SHARE` blocks the branding and
-status updates that bump `pdf_display_revision` without serializing unrelated invoices;
-`FOR KEY SHARE` would not block them and `FOR UPDATE` would serialize them.
+in that order; a refusal rolls back and writes nothing. A lock stops changes, not time. The lease
+and the deadline, captured on the locked job row where they cannot change, are therefore compared
+with the database clock after the job lock, again after the upload-attempt lock, and once more
+after the last write, which clears them and can wait for the capacity row. The lease is compared
+before the subscription, so a lease that lapsed during that wait answers `lost_lease` even when the
+subscription lapsed in the same wait; the subscription is compared last, immediately before the
+commit. `FOR SHARE` blocks the branding and status updates that bump `pdf_display_revision`
+without serializing unrelated invoices; `FOR KEY SHARE` would not block them and `FOR UPDATE` would
+serialize them.
 
 The follow-ups are composed in P4b-3b: `stale` leads to `supersede`, `ineligible` to
 `recordFailure(…, "cancelled")`, and `renderer_mismatch` to no write at all. A worker never
@@ -219,13 +223,18 @@ supersedes a job that another renderer deployment admitted. By the owner's decis
 `error_code='cancelled'` through the existing failure path, which releases slot and capacity
 without a migration.
 
-Any error thrown by the publication transaction is followed by the same fresh reread:
-`own_success` only when this exact publication is visible, meaning the whole lease identity
-including the immutable invoice id, invoice version and render revision, otherwise the original
-error is rethrown. The reread is not limited to `DatabaseError`. A lost `COMMIT` acknowledgement
-arrives from the driver as a plain error (`CONNECTION_CLOSED`), because `withTenant` converts only
-server-reported failures. An exception never answers `lost_lease`, a refusal or a failure, and
-never downgrades a committed publication.
+An error raised after the publication transaction's body completed is followed by the same fresh
+reread: `own_success` only when this exact publication is visible, meaning the whole lease
+identity including the immutable invoice id, invoice version and render revision, otherwise the
+original error is rethrown. Only such an error can hide a committed publication, because the
+wrapper commits only after the body resolves. An error raised inside or before the body is
+rethrown at once, without a second transaction: during an outage that attempt would wait for a
+connection a second time, past the publication reserve. The reread is not limited to
+`DatabaseError`. A lost `COMMIT` acknowledgement arrives from the driver as a plain error
+(`CONNECTION_CLOSED`), because `withTenant` converts only server-reported failures. An exception
+never answers `lost_lease`, a refusal or a failure, and never downgrades a committed publication.
+A reread that fails itself never replaces the original error: the caller always receives the error
+that followed the commit, so a committed publication is never reported as a different failure.
 
 `writer_stopped_at` is written by exactly two paths: `markUploaded`, because the single
 acknowledged PUT completed, and `markUnsent`, because the allocation was aborted before any PUT
