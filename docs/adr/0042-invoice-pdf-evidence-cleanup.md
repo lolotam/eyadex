@@ -62,9 +62,10 @@ terminal job with a due marker. Anything else is counted as an anomaly and writt
 **The job marker is the earliest time a revisit can change something.** A terminal job with a due marker has
 every upload taken through the locked step and the protocol. When every upload is `deleted`, or when there
 is none, the marker is cleared. Otherwise it points at the `cleanup_due_at` of a `deleting` or `unknown`
-row, at that of an `allocated` row or else its upload deadline, or at the clock when that time is past. The
+row, at that of an `allocated` row or else its upload deadline, or at the clock when that time is past. Evidence the
+step can only leave as inconsistent is looked at once per recheck time instead, because no revisit changes it. The
 marker is written only when it differs, so a settled job does not have its retention clock refreshed, and a
-job with unproven evidence cannot crowd newer work out of a page.
+job with unproven or inconsistent evidence cannot crowd newer work out of a page.
 
 **One store failure ends the store work of a visit.** A failing control call can hold a request for 30 s.
 After one, the sweep reschedules that row and returns a report of counts.
