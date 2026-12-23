@@ -165,14 +165,14 @@ describe("private PDF object store", () => {
 
   it("deletes idempotently and stats one key without listing", async () => {
     status = 204;
-    await store.delete(key);
+    await store.delete(key, idle());
     expect(requests.at(-1)?.method).toBe("DELETE");
     status = 200;
-    expect(await store.exists(key)).toBe(true);
+    expect(await store.exists(key, idle())).toBe(true);
     expect(requests.at(-1)?.method).toBe("HEAD");
     status = 404;
-    expect(await store.exists(key)).toBe(false);
-    await expect(store.delete(key)).resolves.toBeUndefined();
+    expect(await store.exists(key, idle())).toBe(false);
+    await expect(store.delete(key, idle())).resolves.toBeUndefined();
   });
 
   it("refuses a key outside the invoice PDF prefix before sending any request", async () => {
@@ -181,8 +181,8 @@ describe("private PDF object store", () => {
     const traversal = `clinic/${randomUUID()}/invoice-pdfs/../../etc/passwd`;
     const notUuid = `clinic/not-a-uuid/invoice-pdfs/${randomUUID()}/${randomUUID()}`;
     for (const refused of [foreign, traversal, notUuid]) {
-      await expect(store.delete(refused)).rejects.toThrow("invalid_pdf_key");
-      await expect(store.exists(refused)).rejects.toThrow("invalid_pdf_key");
+      await expect(store.delete(refused, idle())).rejects.toThrow("invalid_pdf_key");
+      await expect(store.exists(refused, idle())).rejects.toThrow("invalid_pdf_key");
       await expect(store.put(refused, sample(), idle())).rejects.toThrow("invalid_pdf_key");
     }
     expect(requests).toHaveLength(count);
@@ -190,7 +190,7 @@ describe("private PDF object store", () => {
 
   it("classifies a denied stat as permanent and keeps the SDK error for the log", async () => {
     status = 403;
-    const failure = await store.exists(key).catch((e: unknown) => e);
+    const failure = await store.exists(key, idle()).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(PdfCauseError);
     expect((failure as PdfCauseError).pdfCause).toBe("pdf_store_rejected");
     expect((failure as Error).message).toBe("pdf_store_rejected");
@@ -202,18 +202,18 @@ describe("private PDF object store", () => {
     expect(
       (decision.original as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode,
     ).toBe(403);
-    await expect(store.delete(key)).rejects.toThrow("pdf_store_rejected");
+    await expect(store.delete(key, idle())).rejects.toThrow("pdf_store_rejected");
     await expect(store.put(key, sample(), idle())).rejects.toThrow("pdf_store_rejected");
   });
 
   it("keeps a transient server fault transient", async () => {
     status = 500;
-    await expect(store.exists(key)).rejects.toThrow("pdf_store_unavailable");
+    await expect(store.exists(key, idle())).rejects.toThrow("pdf_store_unavailable");
   });
 
   it.each([408, 409, 412, 429])("keeps a %i client status transient", async (value) => {
     status = value;
-    await expect(store.exists(key)).rejects.toThrow("pdf_store_unavailable");
+    await expect(store.exists(key, idle())).rejects.toThrow("pdf_store_unavailable");
   });
 
   it("treats a missing bucket on upload as a permanent rejection", async () => {
@@ -230,7 +230,7 @@ describe("private PDF object store", () => {
       secretKey: randomBytes(24).toString("hex"),
     });
     try {
-      await expect(unreachable.exists(key)).rejects.toThrow("pdf_store_unavailable");
+      await expect(unreachable.exists(key, idle())).rejects.toThrow("pdf_store_unavailable");
     } finally {
       unreachable.close();
     }

@@ -109,12 +109,19 @@ describe("TypstPdfModelRenderer", () => {
     expect(runtime.limits).toStrictEqual([]);
   });
 
-  it("passes no logo preparation, because the worker has no medical-blob source", async () => {
+  it("passes no logo preparation when the caller omits it", async () => {
     await new TypstPdfModelRenderer(paths, RENDER_BOUND_MS).render(model);
     expect(runtime.renderArgs).toHaveLength(1);
-    expect(runtime.renderArgs[0]).toHaveLength(1);
     expect(runtime.renderArgs[0]?.[0]).toBe(model);
     expect(runtime.renderArgs[0]?.[1]).toBeUndefined();
+  });
+
+  it("forwards an optional logo preparation callback to the shared runtime", async () => {
+    const prepareLogo = vi.fn(async () => null);
+    await new TypstPdfModelRenderer(paths, RENDER_BOUND_MS).render(model, prepareLogo);
+    expect(runtime.renderArgs).toHaveLength(1);
+    expect(runtime.renderArgs[0]?.[0]).toBe(model);
+    expect(runtime.renderArgs[0]?.[1]).toBe(prepareLogo);
   });
 
   it("returns the runtime bytes unchanged", async () => {

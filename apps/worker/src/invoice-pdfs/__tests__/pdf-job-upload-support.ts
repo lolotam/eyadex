@@ -25,7 +25,7 @@ export function createUploadLedger() {
     transactionTimeoutMs: 20_000,
   });
   const ledger = new PgPdfArtifactLedger(app, ids);
-  const store = new PgPdfJobStore(app, ids);
+  const store = new PgPdfJobStore(app, ids, "typst");
   return {
     app,
     ledger,

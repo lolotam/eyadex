@@ -26,7 +26,7 @@ let store: PgPdfJobStore;
 beforeAll(() => {
   const ids = { newId: randomUUID };
   app = createDatabase({ url: urls().app, role: "eyadex_app", ids, transactionTimeoutMs: 20_000 });
-  store = new PgPdfJobStore(app, ids);
+  store = new PgPdfJobStore(app, ids, "typst");
 });
 
 // A run that died mid-test can leave a write-block trigger installed in the shared database,

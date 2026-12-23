@@ -210,6 +210,33 @@ describe("shared Typst orchestration", () => {
     expect(renderer.retired).toBe(true);
   });
 
+  it.each([
+    ["relative root", "private", "logo.png"],
+    ["empty name", "/private", ""],
+    ["dot name", "/private", "."],
+    ["parent name", "/private", ".."],
+    ["parent traversal", "/private", "../other.png"],
+    ["forward slash", "/private", "a/b.png"],
+    ["backslash", "/private", "a\\b.png"],
+  ])(
+    "rejects a prepared logo with %s after disposing once without retiring (#195)",
+    async (_label, root, name) => {
+      const dispose = vi.fn(async () => {});
+      const renderer = new TypstInvoicePdfRenderer(paths);
+      vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (prepare) => {
+        await prepare();
+        return new Uint8Array();
+      });
+      const failure = await renderer
+        .render(model, async () => ({ root, name, dispose }))
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfProcessError);
+      expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(renderer.retired).toBe(false);
+    },
+  );
+
   it("leaves every other process rejection unchanged", async () => {
     const runPrepared = vi.spyOn(MemoryPdfProcess.prototype, "runPrepared");
     for (const rejection of [

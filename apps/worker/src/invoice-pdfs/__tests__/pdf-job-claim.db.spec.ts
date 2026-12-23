@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, sql, type Database } from "@eyadex/db";
 
+import { PdfCauseError } from "../domain/pdf-artifact.ts";
 import type { LeasedPdfJob, PdfClaim } from "../ports/pdf-job-store.ts";
 import { PgPdfJobStore } from "../persistence/pg-pdf-job-store.ts";
 import {
@@ -25,8 +26,8 @@ let storeB: PgPdfJobStore;
 beforeAll(() => {
   const ids = { newId: randomUUID };
   app = createDatabase({ url: urls().app, role: "eyadex_app", ids, transactionTimeoutMs: 20_000 });
-  storeA = new PgPdfJobStore(app, ids);
-  storeB = new PgPdfJobStore(app, ids);
+  storeA = new PgPdfJobStore(app, ids, "typst");
+  storeB = new PgPdfJobStore(app, ids, "typst");
 });
 
 // A run that died mid-test can leave a write-block trigger installed in the shared database,
@@ -251,9 +252,10 @@ describe("PDF oldest-due claim", () => {
     expireJob(world.clinicId, expired, 1, 0);
     installWriteBlock("recovery");
     try {
-      await expect(storeA.claimNext(world.clinicId)).rejects.toMatchObject({
-        name: "PdfRecoveryMiss",
-      });
+      const failure = await storeA.claimNext(world.clinicId).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfCauseError);
+      expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+      expect((failure as PdfCauseError).cause).toMatchObject({ name: "PdfRecoveryMiss" });
       expect(readJob(world.clinicId, expired)).toMatchObject({ status: "running", retry_count: 0 });
       expect(readJob(world.clinicId, queued)).toMatchObject({ status: "queued", attempt: 0 });
     } finally {
@@ -268,9 +270,10 @@ describe("PDF oldest-due claim", () => {
     expireJob(world.clinicId, expired, 1, 0);
     installWriteBlock("claim", "error");
     try {
-      await expect(storeA.claimNext(world.clinicId)).rejects.toMatchObject({
-        name: "DatabaseError",
-      });
+      const failure = await storeA.claimNext(world.clinicId).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfCauseError);
+      expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+      expect((failure as PdfCauseError).cause).toMatchObject({ name: "DatabaseError" });
       expect(readJob(world.clinicId, expired)).toMatchObject({ status: "running", retry_count: 0 });
       expect(readJob(world.clinicId, queued)).toMatchObject({
         status: "queued",
