@@ -34,8 +34,9 @@ export class TypstInvoicePdfRenderer {
       return await this.process.runPrepared(async () => {
         const logo: PreparedPdfLogo | null | undefined = await prepareLogo?.();
         try {
-          // #195: the child receives both verbatim, so a relative root or a multi-segment name is
-          // refused here, inside the same try, so the logo is disposed exactly once and never twice.
+          // #195: both values become arguments of the child process, where a NUL byte ends or splits
+          // a path, so a relative root, a multi-segment name or a NUL byte in either is refused
+          // here, inside the same try, so the logo is disposed exactly once and never twice.
           if (logo) assertUsableLogo(logo);
           return {
             binary: process.execPath,
@@ -82,7 +83,7 @@ export class TypstInvoicePdfRenderer {
 /** One path segment only: no separator and not empty; the two special directory names are refused below. */
 const SINGLE_SEGMENT = /^[^/\\]+$/;
 
-/** A logo the child may open: an absolute private root and a single-segment file name. */
+/** A logo the child may open: an absolute private root and a single-segment name, both free of NUL bytes. */
 function assertUsableLogo(logo: PreparedPdfLogo): void {
   const usable =
     typeof logo.root === "string" &&
@@ -90,6 +91,8 @@ function assertUsableLogo(logo: PreparedPdfLogo): void {
     typeof logo.name === "string" &&
     SINGLE_SEGMENT.test(logo.name) &&
     logo.name !== "." &&
-    logo.name !== "..";
+    logo.name !== ".." &&
+    !logo.root.includes("\u0000") &&
+    !logo.name.includes("\u0000");
   if (!usable) throw new PdfProcessError("pdf_render_failed");
 }

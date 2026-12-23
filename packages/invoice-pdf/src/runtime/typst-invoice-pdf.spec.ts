@@ -218,13 +218,19 @@ describe("shared Typst orchestration", () => {
     ["parent traversal", "/private", "../other.png"],
     ["forward slash", "/private", "a/b.png"],
     ["backslash", "/private", "a\\b.png"],
+    ["NUL in root", "/private\u0000/x", "logo.png"],
+    ["NUL in name", "/private", "logo.png\u0000extra"],
+    ["non-string root", 42 as unknown as string, "logo.png"],
+    ["non-string name", "/private", 42 as unknown as string],
   ])(
     "rejects a prepared logo with %s after disposing once without retiring (#195)",
     async (_label, root, name) => {
       const dispose = vi.fn(async () => {});
       const renderer = new TypstInvoicePdfRenderer(paths);
+      let returnedJob = false;
       vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (prepare) => {
         await prepare();
+        returnedJob = true;
         return new Uint8Array();
       });
       const failure = await renderer
@@ -232,6 +238,7 @@ describe("shared Typst orchestration", () => {
         .catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PdfProcessError);
       expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
+      expect(returnedJob).toBe(false);
       expect(dispose).toHaveBeenCalledOnce();
       expect(renderer.retired).toBe(false);
     },

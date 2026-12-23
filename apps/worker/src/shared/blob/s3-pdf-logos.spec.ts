@@ -27,6 +27,10 @@ let status = 200;
 let requests: { method: string; path: string }[] = [];
 const allMethods = new Set<string>();
 let holdRelease: (() => void) | undefined;
+let resolveArrived: (() => void) | undefined;
+let arrived = new Promise<void>((resolve) => {
+  resolveArrived = resolve;
+});
 let resolveServerAborted: (() => void) | undefined;
 let serverAborted = new Promise<void>((resolve) => {
   resolveServerAborted = resolve;
@@ -79,6 +83,7 @@ beforeAll(async () => {
       return;
     }
     if (mode === "slow" || mode === "hold") {
+      if (mode === "hold") resolveArrived?.();
       await new Promise<void>((resolve) => {
         holdRelease = resolve;
         res.once("close", resolve);
@@ -117,6 +122,9 @@ beforeEach(() => {
   requests = [];
   serverAborted = new Promise<void>((resolve) => {
     resolveServerAborted = resolve;
+  });
+  arrived = new Promise<void>((resolve) => {
+    resolveArrived = resolve;
   });
   holdRelease = undefined;
 });
@@ -215,7 +223,7 @@ describe("S3PdfLogos", () => {
     const control = new AbortController();
     const reason = new PdfCauseError("pdf_lease_lost");
     const pending = logos.get(CLINIC, KEY, control.signal, 5_000);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await arrived;
     control.abort(reason);
     await expect(pending).rejects.toBe(reason);
     holdRelease?.();

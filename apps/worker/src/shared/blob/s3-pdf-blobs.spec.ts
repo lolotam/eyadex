@@ -216,7 +216,7 @@ describe("private PDF object store", () => {
     await expect(store.exists(key, idle())).rejects.toThrow("pdf_store_unavailable");
   });
 
-  it("treats a missing bucket on upload as a permanent rejection", async () => {
+  it("treats a bare 404 on upload as a permanent rejection", async () => {
     status = 404;
     await expect(store.put(key, sample(), idle())).rejects.toThrow("pdf_store_rejected");
   });

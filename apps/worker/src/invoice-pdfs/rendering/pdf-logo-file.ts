@@ -16,20 +16,28 @@ import { isPdfLogoBytes, pdfLogoType } from "../domain/pdf-logo.ts";
  * مجلد فريد `0700` تحت مجلد النظام المؤقت (بيتقرأ وقت النداء، مش وقت التحميل، عشان الاختبارات
  * والعامل يقدروا يعزّلوه)، وملف واحد `logo.png` أو `logo.jpg` بصلاحية `0600`. مفيش حاجة تانية
  * بتتكتب هنا: لا فاتورة ولا PDF صريح ولا نموذج. ملكية التنظيف تنتقل للمصيّر مع الكائن الراجع؛
- * لو الكتابة نفسها فشلت، المجلد بيتنضّف هنا قبل ما الخطأ يرجع.
+ * لو الكتابة نفسها فشلت، المجلد بيتنضّف هنا قبل ما الخطأ يرجع. ولو إنشاء المجلد نفسه فشل
+ * (مجلد النظام المؤقت ناقص أو مش قابل للكتابة أو مليان) مفيش مجلد اتنشأ أصلًا، فمفيش حاجة تتنضّف.
  *
  * @param bytes بايتات الشعار كما جاءت من المصدر
  * @returns الشعار الجاهز مع `dispose` اللي بيشيل الملف والمجلد
  * @throws PdfCauseError بـ `pdf_invalid_model` لو البايتات فاضية أو مش PNG/JPEG أو فوق ميجا
- * @throws PdfProcessError بـ `pdf_render_failed` لو الكتابة فشلت؛ `PdfCleanupError` لو التنظيف
- *   بعدها ما اتأكدش
+ * @throws PdfProcessError بـ `pdf_render_failed` لو إنشاء المجلد أو الكتابة فشلوا؛ `PdfCleanupError`
+ *   لو التنظيف بعدها ما اتأكدش
  */
 export async function pdfLogoFile(bytes: Uint8Array): Promise<PreparedPdfLogo> {
   const type = isPdfLogoBytes(bytes) ? pdfLogoType(bytes) : null;
   if (type === null) throw new PdfCauseError("pdf_invalid_model");
   const name = type === "image/png" ? "logo.png" : "logo.jpg";
   // mkdtemp creates the directory with 0700; the file is created exclusively with 0600.
-  const root = await mkdtemp(join(tmpdir(), "eyadex-pdf-logo-"));
+  let root: string;
+  try {
+    root = await mkdtemp(join(tmpdir(), "eyadex-pdf-logo-"));
+  } catch {
+    // A missing, unwritable or full TMPDIR fails before any directory exists, so there is nothing
+    // to discard; left raw, the errno would be classified as an unmapped failure.
+    throw new PdfProcessError("pdf_render_failed");
+  }
   const path = join(root, name);
   try {
     await writeFile(path, bytes, { flag: "wx", mode: 0o600 });

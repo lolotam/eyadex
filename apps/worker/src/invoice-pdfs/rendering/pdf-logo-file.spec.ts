@@ -86,6 +86,23 @@ describe("pdfLogoFile", () => {
     });
   });
 
+  it("throws PdfProcessError when mkdtemp fails on an unusable TMPDIR", async () => {
+    const previous = process.env["TMPDIR"];
+    const base = await mkdtemp(join(tmpdir(), "eyadex-logo-missing-"));
+    const missing = join(base, "does-not-exist");
+    process.env["TMPDIR"] = missing;
+    try {
+      const failure = await pdfLogoFile(PNG).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfProcessError);
+      expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
+      expect(await readdir(base)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = previous;
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it("throws PdfCleanupError when dispose cannot remove a non-empty logo directory", async () => {
     const logo = await pdfLogoFile(PNG);
     try {
