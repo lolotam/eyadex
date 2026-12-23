@@ -65,8 +65,7 @@ describe("concurrent sweeps on one job (A9)", () => {
       holder.send(
         `UPDATE invoice_pdf_upload_attempts
            SET state='deleting', cleanup_due_at=clock_timestamp()+interval '60 seconds'
-         WHERE clinic_id=${q(world.clinicId)} AND id=${q(uploadId)};
-         COMMIT;`,
+         WHERE clinic_id=${q(world.clinicId)} AND id=${q(uploadId)};\nCOMMIT;\n\\q\n`,
       );
       await holder.done;
 

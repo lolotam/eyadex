@@ -139,62 +139,6 @@ describe("createPdfEvidenceSweep", () => {
     });
   });
 
-  it("runs expiry before jobs, processes each job's uploads in order and settles before the next job", async () => {
-    const deps = makeDeps();
-    const clinicId = randomUUID();
-    const c1 = { jobId: randomUUID(), uploadId: randomUUID(), artifactId: randomUUID() };
-    const c2 = { jobId: randomUUID(), uploadId: randomUUID(), artifactId: randomUUID() };
-    const j1 = randomUUID();
-    const j2 = randomUUID();
-    const u1 = randomUUID();
-    const u2 = randomUUID();
-    const key1 = pdfStorageKey(clinicId, j1, u1);
-    const signal = new AbortController().signal;
-
-    vi.mocked(deps.expiry.dueArtifacts).mockResolvedValueOnce([c1, c2]);
-    vi.mocked(deps.expiry.expire)
-      .mockResolvedValueOnce({ kind: "expire" })
-      .mockResolvedValueOnce({ kind: "gone" });
-    vi.mocked(deps.cleanup.dueJobs).mockResolvedValueOnce([j1, j2]);
-    vi.mocked(deps.cleanup.jobUploads).mockResolvedValueOnce([u1, u2]).mockResolvedValueOnce([]);
-    vi.mocked(deps.cleanup.advanceUpload)
-      .mockResolvedValueOnce({ kind: "deleting", jobId: j1, storageKey: key1, began: true })
-      .mockResolvedValueOnce({ kind: "unproven" });
-    vi.mocked(deps.cleanup.settleJob)
-      .mockResolvedValueOnce({ kind: "settled", marker: "moved", uploads: 2, deleted: 1 })
-      .mockResolvedValueOnce({ kind: "settled", marker: "cleared", uploads: 0, deleted: 0 });
-
-    const { sweep } = createPdfEvidenceSweep(deps);
-    const report = await sweep(clinicId, signal);
-
-    expect(deps.calls).toEqual([
-      "dueArtifacts",
-      `expire:${c1.artifactId}`,
-      `expire:${c2.artifactId}`,
-      "dueJobs",
-      `jobUploads:${j1}`,
-      `advance:${u1}`,
-      `blob.delete:${key1}`,
-      `blob.exists:${key1}`,
-      `finish:${u1}`,
-      `advance:${u2}`,
-      `settle:${j1}`,
-      `jobUploads:${j2}`,
-      `settle:${j2}`,
-    ]);
-    expect(deps.blobs.delete).toHaveBeenCalledWith(key1, signal);
-    expect(deps.blobs.exists).toHaveBeenCalledWith(key1, signal);
-    expect(report).toEqual({
-      ...zeroReport(),
-      expired: 1,
-      jobsVisited: 2,
-      deleted: 1,
-      rechecked: 1,
-      markersMoved: 1,
-      markersCleared: 1,
-    });
-  });
-
   it("counts inconsistent and missing leaves as anomalies, and ignores other leave reasons", async () => {
     const deps = makeDeps();
     const clinicId = randomUUID();

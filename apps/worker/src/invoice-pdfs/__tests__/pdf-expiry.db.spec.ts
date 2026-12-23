@@ -263,8 +263,7 @@ describe("PgPdfExpiryStore (A9)", () => {
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
 
       holder.send(
-        `UPDATE invoice_pdf_artifacts SET state='expired' WHERE clinic_id=${q(world.clinicId)} AND id=${q(bundle.artifactId)};
-         COMMIT;`,
+        `UPDATE invoice_pdf_artifacts SET state='expired' WHERE clinic_id=${q(world.clinicId)} AND id=${q(bundle.artifactId)};\nCOMMIT;\n\\q\n`,
       );
       await holder.done;
 
