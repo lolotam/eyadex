@@ -130,9 +130,9 @@ callback refuses without a fetch, and it refuses again between the fetch and the
 writes no logo file. Only PNG or JPEG bytes up to 1 MiB are accepted, on the signature, and are
 written to a private directory (0700) as one file (0600) that the shared runtime owns and disposes exactly
 once. A configured logo that cannot be read fails the attempt; there is no logo-less fallback. The shared
-runtime refuses a logo whose root is not absolute or whose name is not a single segment (#195). `S3PdfLogos` is
-a separate read-only adapter: `GET` is the only verb it sends, and a bucket it names missing is a
-misconfiguration, as in the PDF store.
+runtime refuses a logo whose root is not absolute, whose name is not a single segment, or where either holds
+a NUL byte (#195). `S3PdfLogos` is a separate read-only adapter: `GET` is the only verb it sends, and a bucket
+it names missing is a misconfiguration, as in the PDF store.
 
 **Evidence before the terminal write.** An acknowledged upload permits `markUploaded`. An attempt that holds an
 `applied` allocation and stops before its upload tries `markUnsent`, whatever the stop reason. An upload that was
@@ -153,21 +153,6 @@ them `pdf_render_failed`, `pdf_renderer_unavailable`, `pdf_store_rejected`, `pdf
 whatever the plan was: a failure, a cancellation and a supersession are then answered `lease_lost` without
 their fenced write, because the job is no longer this attempt's. Only the publication's own answer stands,
 and an invariant fault still rethrows after the cleanup.
-
-**Database failures.** `pdfDbFailure` sits on the adapter boundary of the four PostgreSQL adapters, around the
-whole call and therefore around the reread too: a `PdfCauseError`, `TypeError` or `RangeError` passes as it is,
-and anything else leaves as `pdf_db_unavailable` with the original error as `cause`, so a log line never
-carries connection details.
-
-**The store.** `S3PdfBlobs` builds its client with one attempt, so the SDK never resubmits an upload. The
-caller's signal is the only deadline of an upload and the adapter keeps no fallback; an aborted caller gets its
-own reason back, never a classification. `NoSuchBucket` is a misconfiguration on every operation, recognised by
-the error code the SDK parsed from the response body and never by the 404 status alone. A `HEAD` answer carries
-no body and can never name it, so `exists` confirms the bucket with one `GetBucketVersioning` on the same
-bucket, under the same signal and a 30 s cap, before it answers `false`: a bucket the store names missing is a
-misconfiguration, a bare 404 keeps the reading of an absent object, and any other failure of that check is thrown
-and classified. The cost is one control request per absent object. An upload settles only after its ciphertext
-stream has closed, so the caller disposes the sealed file after the bytes are done.
 
 **The result.** `PdfJobResult` carries codes only: the outcome, and for a failure its code, its log code and
 whether the fenced write applied, with `spoolLeftBehind` and `uploadLeftUnresolved` on every variant. No
