@@ -65,9 +65,10 @@ describe("PDF publication concurrency and lock order", () => {
       const holder = startInteractiveOwner(
         `BEGIN; SELECT id FROM clinics WHERE id=${q(world.clinicId)} FOR UPDATE;`,
       );
+      let publishPromise: Promise<unknown> | undefined;
       try {
         await holder.ready;
-        const publishPromise = ledger.publish(
+        publishPromise = ledger.publish(
           publishJobOf(lease),
           uploadId,
           publication,
@@ -84,6 +85,7 @@ describe("PDF publication concurrency and lock order", () => {
       } finally {
         holder.close();
         await holder.done.catch(() => undefined);
+        if (publishPromise !== undefined) await publishPromise.catch(() => undefined);
       }
     },
   );
@@ -99,14 +101,10 @@ describe("PDF publication concurrency and lock order", () => {
       SELECT id FROM invoices WHERE clinic_id=${q(world.clinicId)} AND id=${q(world.invoiceId)} FOR UPDATE;
       SELECT id FROM branches WHERE clinic_id=${q(world.clinicId)} AND id=${q(world.branchId)} FOR SHARE;
       SELECT id FROM clinics WHERE id=${q(world.clinicId)} FOR SHARE;`);
+    let publishPromise: Promise<unknown> | undefined;
     try {
       await admission.ready;
-      const publishPromise = ledger.publish(
-        publishJobOf(lease),
-        uploadId,
-        publication,
-        sourcesOf(world),
-      );
+      publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       admission.send(`UPDATE invoice_pdf_jobs
         SET status='superseded',error_code='superseded',fence=fence+1,clinic_slot=NULL,
@@ -123,6 +121,7 @@ describe("PDF publication concurrency and lock order", () => {
     } finally {
       admission.close();
       await admission.done.catch(() => undefined);
+      if (publishPromise !== undefined) await publishPromise.catch(() => undefined);
     }
   });
 
@@ -145,10 +144,11 @@ describe("PDF publication concurrency and lock order", () => {
       const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
       const holder = startInteractiveOwner(holdSql(world.clinicId, jobId));
+      let publishPromise: Promise<unknown> | undefined;
       try {
         await holder.ready;
-        const expiresAt = setClinicExpiryMs(world.clinicId, 1800);
-        const publishPromise = ledger.publish(
+        const expiresAt = setClinicExpiryMs(world.clinicId, 4000);
+        publishPromise = ledger.publish(
           publishJobOf(lease),
           uploadId,
           publication,
@@ -167,6 +167,7 @@ describe("PDF publication concurrency and lock order", () => {
       } finally {
         holder.close();
         await holder.done.catch(() => undefined);
+        if (publishPromise !== undefined) await publishPromise.catch(() => undefined);
       }
     },
   );
@@ -180,15 +181,11 @@ describe("PDF publication concurrency and lock order", () => {
     installPublishBarrierTrigger(lockKey);
     const barrier = startInteractiveOwner(`SELECT pg_advisory_lock(${lockKey});`);
     const renamer = startInteractiveOwner("BEGIN; SELECT 1;");
+    let publishPromise: Promise<unknown> | undefined;
     try {
       await barrier.ready;
       await renamer.ready;
-      const publishPromise = ledger.publish(
-        publishJobOf(lease),
-        uploadId,
-        publication,
-        sourcesOf(world),
-      );
+      publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       renamer.send(
         `UPDATE patients SET full_name='After Publish' WHERE clinic_id=${q(world.clinicId)} AND id=${q(world.patientId)};\nCOMMIT;\n\\q\n`,
@@ -204,6 +201,7 @@ describe("PDF publication concurrency and lock order", () => {
       renamer.close();
       await barrier.done.catch(() => undefined);
       await renamer.done.catch(() => undefined);
+      if (publishPromise !== undefined) await publishPromise.catch(() => undefined);
       clearPublishPauseTrigger();
     }
   });

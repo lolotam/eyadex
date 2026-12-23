@@ -206,7 +206,7 @@ export function admittedCount(): string {
 export function wrapWithLostCommitAck(
   app: Database,
   injectedError: unknown,
-): { db: Database; thrown: () => number } {
+): { db: Database; calls: () => number; thrown: () => number } {
   let calls = 0;
   let thrown = 0;
   const db = new Proxy(app, {
@@ -223,7 +223,7 @@ export function wrapWithLostCommitAck(
       };
     },
   });
-  return { db, thrown: () => thrown };
+  return { db, calls: () => calls, thrown: () => thrown };
 }
 
 /**
@@ -233,7 +233,7 @@ export function wrapWithLostCommitAck(
 export function wrapWithTransportErrorOnReject(
   app: Database,
   injectedError: unknown,
-): { db: Database; thrown: () => number } {
+): { db: Database; calls: () => number; thrown: () => number } {
   let calls = 0;
   let thrown = 0;
   const db = new Proxy(app, {
@@ -253,5 +253,31 @@ export function wrapWithTransportErrorOnReject(
       };
     },
   });
-  return { db, thrown: () => thrown };
+  return { db, calls: () => calls, thrown: () => thrown };
+}
+
+/**
+ * Wraps a real `Database` so the first `withTenant` fails before opening a transaction, matching
+ * `withStartDeadline` under pool exhaustion, while counting any unwanted retry call.
+ */
+export function wrapWithStartError(
+  app: Database,
+  injectedError: unknown,
+): { db: Database; calls: () => number; thrown: () => number } {
+  let calls = 0;
+  let thrown = 0;
+  const db = new Proxy(app, {
+    get(target, prop, receiver) {
+      if (prop !== "withTenant") return Reflect.get(target, prop, receiver);
+      return async <T>(clinicId: string, fn: Parameters<Database["withTenant"]>[1]): Promise<T> => {
+        calls += 1;
+        if (calls === 1) {
+          thrown += 1;
+          throw injectedError;
+        }
+        return (await target.withTenant(clinicId, fn)) as T;
+      };
+    },
+  });
+  return { db, calls: () => calls, thrown: () => thrown };
 }

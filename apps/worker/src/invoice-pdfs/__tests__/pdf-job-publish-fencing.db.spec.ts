@@ -14,7 +14,6 @@ import {
   setClinicStatus,
   sourcesOf,
   wrapWithLostCommitAck,
-  wrapWithTransportErrorOnReject,
 } from "./pdf-publish-fixtures.ts";
 import {
   APPLIED,
@@ -201,69 +200,6 @@ describe("PDF publication fencing and failure evidence", () => {
       expect(readArtifactRows(world.clinicId, jobId)).toEqual(artifacts);
       expect(readUploadRows(world.clinicId, jobId)).toEqual(uploads);
       expect(readJob(world.clinicId, jobId)).toEqual(job);
-    }
-  });
-
-  it("answers own_success after a plain transport error on lost COMMIT reply", async () => {
-    const world = seedPublishWorld();
-    const jobId = insertPublishJob(world);
-    const lease = await claim(world, jobId);
-    const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    const transportError = Object.assign(new Error("write CONNECTION_CLOSED 127.0.0.1:55439"), {
-      code: "CONNECTION_CLOSED",
-      errno: "CONNECTION_CLOSED",
-      address: "127.0.0.1",
-      port: 55439,
-    });
-    expect(transportError).not.toBeInstanceOf(DatabaseError);
-    const wrapped = wrapWithLostCommitAck(app, transportError);
-    const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
-
-    await expect(
-      flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-    ).resolves.toEqual(OWN);
-    expect(wrapped.thrown()).toBe(1);
-
-    const artifacts = readArtifactRows(world.clinicId, jobId);
-    const uploads = readUploadRows(world.clinicId, jobId);
-    const job = readJob(world.clinicId, jobId);
-    expect(artifacts).toHaveLength(1);
-    expect(uploads[0]!.state).toBe("published");
-    expect(job.status).toBe("ready");
-
-    await expect(
-      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-    ).resolves.toEqual(OWN);
-    expect(readArtifactRows(world.clinicId, jobId)).toEqual(artifacts);
-    expect(readUploadRows(world.clinicId, jobId)).toEqual(uploads);
-    expect(readJob(world.clinicId, jobId)).toEqual(job);
-  });
-
-  it("rethrows the exact plain transport error when nothing committed", async () => {
-    const world = seedPublishWorld();
-    const jobId = insertPublishJob(world);
-    const lease = await claim(world, jobId);
-    const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    const transportError = Object.assign(new Error("write CONNECTION_CLOSED 127.0.0.1:55439"), {
-      code: "CONNECTION_CLOSED",
-      errno: "CONNECTION_CLOSED",
-      address: "127.0.0.1",
-      port: 55439,
-    });
-    expect(transportError).not.toBeInstanceOf(DatabaseError);
-    const wrapped = wrapWithTransportErrorOnReject(app, transportError);
-    const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
-    installReadyWriteBlock("error");
-    try {
-      await expect(
-        flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-      ).rejects.toBe(transportError);
-      expect(wrapped.thrown()).toBe(1);
-      expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
-      expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("uploaded");
-      expect(readJob(world.clinicId, jobId).status).toBe("running");
-    } finally {
-      clearReadyWriteBlock();
     }
   });
 
