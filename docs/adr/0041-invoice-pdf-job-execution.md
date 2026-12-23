@@ -75,9 +75,11 @@ stream has closed, so the caller disposes the sealed file after the bytes are do
 attempt per request, the key and the timeout verified before any request, the 1 MiB limit enforced on the
 bytes that arrive and not on the announced length, and the caller's abort reason returned verbatim. A
 bucket it names missing is a misconfiguration, as in the PDF store. `pdfLogoFile` writes one private
-directory and one file that the shared runtime owns and disposes exactly once. The shared runtime refuses
-a logo whose root is not absolute or whose name is not a single segment (#195), which makes a prepared
-logo safe to hand to the child.
+directory and one file that the shared runtime owns and disposes exactly once; a directory that cannot be
+created fails as a render failure, as a file that cannot be written does. The shared runtime refuses a
+logo whose root is not absolute, whose name is not a single segment, or where either holds a NUL byte
+(#195), because both become arguments of the child process. That makes a prepared logo safe to hand to
+it.
 
 **The budget rule.** `pdfJobBudget` is recorded here and lands with the operations, because nothing in
 it touches a lease: the cutoff is the monotonic entry time plus the remaining duration the claim returned
