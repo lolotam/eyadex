@@ -3,14 +3,18 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { FieldCipher } from "@eyadex/secrets";
 
 import {
-  insertJob,
   readJob,
   readUploadRows,
   retryWaitJob,
   seedUploadRow,
   setLeaseWindow,
 } from "./pdf-job-fixtures.ts";
-import { publishJobOf, seedPublishWorld, sourcesOf } from "./pdf-publish-fixtures.ts";
+import {
+  insertPublishJob,
+  publishJobOf,
+  seedPublishWorld,
+  sourcesOf,
+} from "./pdf-publish-fixtures.ts";
 import {
   readArtifactRows,
   readVisibleArtifacts,
@@ -41,7 +45,7 @@ afterAll(async () => {
 describe("PDF artifact publication", () => {
   it("publishes a live job with an uploaded attempt into one ready artifact", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     const before = readUploadRows(world.clinicId, jobId)[0]!;
@@ -96,7 +100,7 @@ describe("PDF artifact publication", () => {
 
   it("refuses a second publication and answers own_success for its own repeat", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     await expect(
@@ -123,7 +127,7 @@ describe("PDF artifact publication", () => {
 
   it("refuses a repeat that names another upload or carries another payload", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     await expect(
@@ -162,7 +166,7 @@ describe("PDF artifact publication", () => {
 
   it("refuses an upload whose attempt or fence differs from the job's", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const otherAttempt = seedUploadRow(world.clinicId, jobId, {
       attempt: 2,
@@ -190,7 +194,7 @@ describe("PDF artifact publication", () => {
 
   it("refuses a publication after the lease expired and changes nothing", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     setLeaseWindow(world.clinicId, jobId, -1, 30);
@@ -208,7 +212,7 @@ describe("PDF artifact publication", () => {
 
   it("answers lost_lease after the reread once another attempt took the job", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const first = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     await store.recordFailure(fenceOf(first), "store_unavailable");
@@ -229,10 +233,10 @@ describe("PDF artifact publication", () => {
 
   it("sees nothing and writes nothing across clinics, and each clinic reads only its own artifact", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    const otherJobId = insertJob(world, { otherClinic: true });
+    const otherJobId = insertPublishJob(world, { otherClinic: true });
     const otherUploadId = seedUploadRow(world.otherClinicId, otherJobId, { state: "uploaded" });
     const otherArtifactId = seedArtifactRow(world.otherClinicId, otherJobId, otherUploadId);
 

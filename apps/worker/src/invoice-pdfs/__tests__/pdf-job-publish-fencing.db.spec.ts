@@ -4,9 +4,10 @@ import { DatabaseError } from "@eyadex/db";
 import { FieldCipher } from "@eyadex/secrets";
 
 import { PgPdfArtifactLedger } from "../persistence/pg-pdf-artifact-ledger.ts";
-import { insertJob, readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
+import { readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
 import {
+  insertPublishJob,
   publishJobOf,
   renamePatient,
   seedPublishWorld,
@@ -41,7 +42,7 @@ afterAll(async () => {
 describe("PDF publication fencing and failure evidence", () => {
   it("answers lost_lease for wrong token, attempt, fence, clinic or mismatched lease identity", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     const base = publishJobOf(lease);
@@ -66,7 +67,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("decides ownership before currentness when the clinic is ineligible and the lease is lost", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     setClinicStatus(world.clinicId, "suspended");
@@ -85,7 +86,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("answers lost_lease when the job is no longer running", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     await store.recordFailure(
@@ -107,7 +108,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("answers own_success after a lost COMMIT acknowledgement and changes nothing on repeat", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     const lostCommit = new DatabaseError({ code: "08006" });
@@ -135,7 +136,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("rethrows the original DatabaseError raised before commit and writes nothing", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     installReadyWriteBlock("error");
@@ -153,7 +154,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("replays a committed publication as own_success even after sources become stale or ineligible", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -176,7 +177,7 @@ describe("PDF publication fencing and failure evidence", () => {
 
   it("returns lost_lease and writes nothing on a forced zero-row job ready update", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     installReadyWriteBlock("miss");

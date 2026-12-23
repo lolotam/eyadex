@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { FieldCipher } from "@eyadex/secrets";
 
-import { insertJob, readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
+import { readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
 import {
   addSecondBranch,
@@ -10,6 +10,7 @@ import {
   bumpInvoiceVersion,
   deleteFinanceFeature,
   enableFinanceFeature,
+  insertPublishJob,
   publishJobOf,
   relinkInvoiceBranch,
   relinkInvoicePatient,
@@ -80,7 +81,7 @@ describe("PDF publication source and eligibility checks", () => {
     },
   ])("refuses publication as stale on $name and writes nothing", async ({ mutate }) => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     mutate(world);
@@ -93,7 +94,7 @@ describe("PDF publication source and eligibility checks", () => {
 
   it("refuses as stale when the caller names a missing or wrong patient or branch", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -129,7 +130,7 @@ describe("PDF publication source and eligibility checks", () => {
     },
   ])("refuses publication as ineligible for $name and writes nothing", async ({ mutate }) => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     mutate(world.clinicId);
@@ -147,7 +148,7 @@ describe("PDF publication source and eligibility checks", () => {
       setClinicStatus(world.clinicId, status);
       setClinicExpirySeconds(world.clinicId, 3600);
       enableFinanceFeature(world.clinicId, true);
-      const jobId = insertJob(world);
+      const jobId = insertPublishJob(world);
       const lease = await claim(world, jobId);
       const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -159,7 +160,7 @@ describe("PDF publication source and eligibility checks", () => {
 
   it("refuses as renderer_mismatch when the trusted renderer differs from the job prefix", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -176,7 +177,7 @@ describe("PDF publication source and eligibility checks", () => {
 
   it("enforces precedence: ineligible beats renderer_mismatch beats stale", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 

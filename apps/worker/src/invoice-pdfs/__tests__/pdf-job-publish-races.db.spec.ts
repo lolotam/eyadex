@@ -2,9 +2,14 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { FieldCipher } from "@eyadex/secrets";
 
-import { insertJob, q, readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
+import { q, readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
-import { publishJobOf, seedPublishWorld, sourcesOf } from "./pdf-publish-fixtures.ts";
+import {
+  insertPublishJob,
+  publishJobOf,
+  seedPublishWorld,
+  sourcesOf,
+} from "./pdf-publish-fixtures.ts";
 import {
   clearPublishPauseTrigger,
   installPublishPauseTrigger,
@@ -51,7 +56,7 @@ describe("PDF publication concurrency and lock order", () => {
     "refuses as ineligible when $name commits while publication waits for clinics FOR UPDATE",
     async ({ updateSql }) => {
       const world = seedPublishWorld();
-      const jobId = insertJob(world);
+      const jobId = insertPublishJob(world);
       const lease = await claim(world, jobId);
       const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -83,7 +88,7 @@ describe("PDF publication concurrency and lock order", () => {
 
   it("settles consistently without deadlock against admission lock order", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
 
@@ -121,7 +126,7 @@ describe("PDF publication concurrency and lock order", () => {
 
   it("blocks an owner patient rename until publication commits", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     installPublishPauseTrigger(1.2);

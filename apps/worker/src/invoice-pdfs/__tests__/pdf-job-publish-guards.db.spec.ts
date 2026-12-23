@@ -13,7 +13,12 @@ import {
   seedUploadRow,
   setLeaseWindow,
 } from "./pdf-job-fixtures.ts";
-import { publishJobOf, seedPublishWorld, sourcesOf } from "./pdf-publish-fixtures.ts";
+import {
+  insertPublishJob,
+  publishJobOf,
+  seedPublishWorld,
+  sourcesOf,
+} from "./pdf-publish-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
 import { APPLIED, LOST, createUploadLedger, resetUploadWorld } from "./pdf-job-upload-support.ts";
 
@@ -40,21 +45,34 @@ function jobCount(clinicId: string): string {
   return owner(`SELECT count(*) FROM invoice_pdf_jobs WHERE clinic_id=${uuid(clinicId)}`);
 }
 
-/** Fills the ten per-clinic slots of every given clinic, so the global admission cap is reached. */
-function fillAdmissionCap(pairs: readonly (readonly [string, string])[]): void {
-  const values = pairs.map(([clinicId, invoiceId]) => `(${uuid(clinicId)},${uuid(invoiceId)})`);
+/**
+ * Fills the ten per-clinic slots of every given clinic so the global admission cap is reached.
+ * When `targetClinicId` is supplied, its slot 1 is left free for a real-version publishable job.
+ */
+function fillAdmissionCap(
+  pairs: readonly (readonly [string, string])[],
+  targetClinicId: string,
+): void {
+  const target = pairs.find(([clinicId]) => clinicId === targetClinicId)!;
+  const others = pairs.filter(([clinicId]) => clinicId !== targetClinicId);
+  const values = others.map(([clinicId, invoiceId]) => `(${uuid(clinicId)},${uuid(invoiceId)})`);
   owner(`INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,status,
       attempt,retry_count,fence,clinic_slot,created_at,updated_at)
     SELECT c.clinic_id,gen_random_uuid(),c.invoice_id,g.n,'typst:1:1:1','queued',0,0,0,g.n,
       clock_timestamp(),clock_timestamp()
     FROM (VALUES ${values.join(",")}) AS c(clinic_id,invoice_id)
-    CROSS JOIN generate_series(1,10) AS g(n)`);
+    CROSS JOIN generate_series(1,10) AS g(n);
+    INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,status,
+      attempt,retry_count,fence,clinic_slot,created_at,updated_at)
+    SELECT ${uuid(target[0])},gen_random_uuid(),${uuid(target[1])},g.n,'typst:1:1:1','queued',0,0,0,g.n,
+      clock_timestamp(),clock_timestamp()
+    FROM generate_series(2,10) AS g(n)`);
 }
 
 describe("PDF publication guards", () => {
   it("rechecks an expired lease after a blocking row lock", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     setLeaseWindow(world.clinicId, jobId, 1, 1);
@@ -77,7 +95,7 @@ describe("PDF publication guards", () => {
     "refuses an %s upload row that never reached uploaded",
     async (state) => {
       const world = seedPublishWorld();
-      const jobId = insertJob(world);
+      const jobId = insertPublishJob(world);
       const lease = await claim(world, jobId);
       const uploadId = seedUploadRow(world.clinicId, jobId, { state });
       const persisted = {
@@ -95,7 +113,7 @@ describe("PDF publication guards", () => {
 
   it("refuses a plaintext length outside the domain bound and accepts the ceiling", async () => {
     const world = seedPublishWorld();
-    const jobId = insertJob(world);
+    const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     const persisted = {
@@ -124,21 +142,24 @@ describe("PDF publication guards", () => {
   it("frees one global admission slot when a job is published", async () => {
     const worlds = Array.from({ length: 5 }, () => seedPublishWorld());
     const extra = seedPublishWorld();
+    const world = worlds[0]!;
     fillAdmissionCap(
-      worlds.flatMap((world) => [
-        [world.clinicId, world.invoiceId],
-        [world.otherClinicId, world.otherInvoiceId],
+      worlds.flatMap((item) => [
+        [item.clinicId, item.invoiceId],
+        [item.otherClinicId, item.otherInvoiceId],
       ]),
+      world.clinicId,
     );
+    const targetJobId = insertPublishJob(world, { createdSecondsAgo: 60, slot: 1 });
     expect(admitted()).toBe("100");
     expect(() => insertJob(extra)).toThrow();
     expect(jobCount(extra.clinicId)).toBe("0");
     expect(admitted()).toBe("100");
 
-    const world = worlds[0]!;
     const result = await store.claimNext(world.clinicId);
     expect(result.kind).toBe("claimed");
     if (result.kind !== "claimed") throw new Error("expected a claimed PDF job");
+    expect(result.job.jobId).toBe(targetJobId);
     const uploadId = seedUploadRow(world.clinicId, result.job.jobId, { state: "uploaded" });
     await expect(
       ledger.publish(publishJobOf(result.job), uploadId, publication, sourcesOf(world)),

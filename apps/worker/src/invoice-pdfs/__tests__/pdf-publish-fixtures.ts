@@ -14,6 +14,39 @@ export interface PublishWorld extends World {
 
 export const TRUSTED_RENDERER = "typst";
 
+let publishSlot = 0;
+let syntheticPatientSeq = 1;
+
+export function insertPublishJob(
+  world: PublishWorld,
+  options: { otherClinic?: boolean; createdSecondsAgo?: number; slot?: number } = {},
+): string {
+  const jobId = randomUUID();
+  const clinicId = options.otherClinic === true ? world.otherClinicId : world.clinicId;
+  const invoiceId = options.otherClinic === true ? world.otherInvoiceId : world.invoiceId;
+  publishSlot = (publishSlot % 10) + 1;
+  const slot = options.slot ?? publishSlot;
+  const ageExpr =
+    options.createdSecondsAgo === undefined
+      ? ""
+      : `ALTER TABLE invoice_pdf_jobs DISABLE TRIGGER invoice_pdf_job_guard;
+         UPDATE invoice_pdf_jobs SET created_at=created_at-(${options.createdSecondsAgo}*interval '1 second')
+           WHERE clinic_id=${q(clinicId)} AND id=${q(jobId)};
+         ALTER TABLE invoice_pdf_jobs ENABLE TRIGGER invoice_pdf_job_guard;`;
+  owner(`INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,status,
+      attempt,retry_count,fence,clinic_slot,created_at,updated_at)
+    SELECT ${q(clinicId)},${q(jobId)},i.id,i.version,
+      ${q(TRUSTED_RENDERER)}||':'||c.pdf_display_revision||':'||b.pdf_display_revision||':'||p.pdf_display_revision,
+      'queued',0,0,0,${slot},clock_timestamp(),clock_timestamp()
+    FROM invoices i
+    JOIN clinics c ON c.id=i.clinic_id
+    JOIN branches b ON b.clinic_id=i.clinic_id AND b.id=i.branch_id
+    JOIN patients p ON p.clinic_id=i.clinic_id AND p.id=i.patient_id
+    WHERE i.clinic_id=${q(clinicId)} AND i.id=${q(invoiceId)};
+    ${ageExpr}`);
+  return jobId;
+}
+
 export function seedPublishWorld(): PublishWorld {
   const base = seedWorld();
   enableFinanceFeature(base.clinicId, true);
@@ -112,10 +145,12 @@ export function addSecondBranch(clinicId: string): string {
 
 export function addSecondPatient(clinicId: string, branchId: string): string {
   const id = randomUUID();
-  const fileNo = `F-${id.slice(0, 6)}`;
+  syntheticPatientSeq += 1;
+  const fileNo = String(syntheticPatientSeq);
+  const phone = `+9650000${String(syntheticPatientSeq).padStart(4, "0")}`;
   owner(`INSERT INTO patients (clinic_id,id,file_number,full_name,phone,birth_date,gender,
       registration_branch_id,status,created_at,updated_at)
-    VALUES (${q(clinicId)},${q(id)},${q(fileNo)},'synthetic-p','+96500000000','2000-01-01','male',
+    VALUES (${q(clinicId)},${q(id)},${q(fileNo)},'synthetic-p',${q(phone)},'2000-01-01','male',
       ${q(branchId)},'active',clock_timestamp(),clock_timestamp())`);
   return id;
 }
