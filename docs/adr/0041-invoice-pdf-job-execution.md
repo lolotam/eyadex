@@ -4,7 +4,7 @@ Status: accepted for local implementation and review only. Nothing is registered
 or activated; `INVOICE_PDFS_ENABLED` stays `false`.
 Date: 2026-12-23
 Related: ADR-0038 (job ledger and its fenced writes), ADR-0039 (worker renderer), ADR-0040 (artifact
-sealing), migrations 0077-0078.
+sealing), ADR-0042 (evidence cleanup and purge), migrations 0077-0078.
 
 ## Context
 

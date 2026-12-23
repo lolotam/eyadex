@@ -72,7 +72,7 @@ sh docker/smoke-test.sh staging-app.eyadex.com staging-platform.eyadex.com
 
 ## المراجع
 
-اقرأ بالترتيب `CLAUDE.md` ثم `CLAUDE.architecture.md` ثم `docs/PRD-Eyadex-MVP.md` ثم `.lovable/plan/marketing-landing.md`. راجع `docs/delivery-pipeline.md` و`docs/specs/delivery-tiers.md` و`docs/specs/staging-runbook.md` وقرارات `docs/adr/` بالأرقام 0021 و0037 و0038 و0039 و0040 و0041.
+اقرأ بالترتيب `CLAUDE.md` ثم `CLAUDE.architecture.md` ثم `docs/PRD-Eyadex-MVP.md` ثم `.lovable/plan/marketing-landing.md`. راجع `docs/delivery-pipeline.md` و`docs/specs/delivery-tiers.md` و`docs/specs/staging-runbook.md` وقرارات `docs/adr/` بالأرقام 0021 و0037 و0038 و0039 و0040 و0041 و0042.
 
 للخطوات التقنية ارجع إلى `docs/specs/finance-f1-pdf-design.md` وخطة P4b-3 في `docs/superpowers/plans/2026-12-22-p4b3-invoice-pdf-worker-wiring.md`، وفيها نقاط المراجعة (Checkpoints) وأحدث نتائجها.
 

@@ -3,7 +3,7 @@
 Status: accepted for the ledger design and staging validation. Production migration and activation remain on HOLD.
 Date: 2026-11-07
 Related: ADR-0022 (retention), ADR-0037 (renderer), ADR-0040 (artifact sealing), ADR-0041 (job
-execution); migrations 0077-0078.
+execution), ADR-0042 (evidence cleanup and purge); migrations 0077-0078.
 
 ## Context
 
