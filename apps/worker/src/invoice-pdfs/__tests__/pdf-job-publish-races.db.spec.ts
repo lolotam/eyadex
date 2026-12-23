@@ -6,17 +6,19 @@ import { q, readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
 import {
   insertPublishJob,
+  isClinicSubscriptionActive,
   publishJobOf,
   seedPublishWorld,
+  setClinicExpiryMs,
   sourcesOf,
+  waitUntilDbClockAfter,
 } from "./pdf-publish-fixtures.ts";
 import {
   clearPublishPauseTrigger,
-  installPublishPauseTrigger,
+  installPublishBarrierTrigger,
   startInteractiveOwner,
   waitUntilAppBlockedOnLock,
   waitUntilBackendBlockedOnLock,
-  waitUntilPublishPauseFired,
 } from "./pdf-lock-fixtures.ts";
 import { APPLIED, createUploadLedger, resetUploadWorld } from "./pdf-job-upload-support.ts";
 
@@ -124,14 +126,62 @@ describe("PDF publication concurrency and lock order", () => {
     }
   });
 
+  it.each([
+    {
+      name: "job row lock",
+      holdSql: (clinicId: string, jobId: string) =>
+        `BEGIN; SELECT id FROM invoice_pdf_jobs WHERE clinic_id=${q(clinicId)} AND id=${q(jobId)} FOR UPDATE;`,
+    },
+    {
+      name: "capacity row lock",
+      holdSql: () => "BEGIN; SELECT admitted FROM invoice_pdf_capacity FOR UPDATE;",
+    },
+  ])(
+    "refuses as ineligible when subscription expires while waiting on the $name",
+    async ({ holdSql }) => {
+      const world = seedPublishWorld();
+      const jobId = insertPublishJob(world);
+      const lease = await claim(world, jobId);
+      const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
+
+      const holder = startInteractiveOwner(holdSql(world.clinicId, jobId));
+      try {
+        await holder.ready;
+        const expiresAt = setClinicExpiryMs(world.clinicId, 1800);
+        const publishPromise = ledger.publish(
+          publishJobOf(lease),
+          uploadId,
+          publication,
+          sourcesOf(world),
+        );
+        expect(await waitUntilAppBlockedOnLock()).toBe(true);
+        expect(isClinicSubscriptionActive(world.clinicId)).toBe(true);
+        expect(await waitUntilDbClockAfter(expiresAt)).toBe(true);
+        holder.send("COMMIT;\n\\q\n");
+        await holder.done;
+
+        await expect(publishPromise).resolves.toEqual({ kind: "refused", reason: "ineligible" });
+        expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
+        expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("uploaded");
+        expect(readJob(world.clinicId, jobId).status).toBe("running");
+      } finally {
+        holder.close();
+        await holder.done.catch(() => undefined);
+      }
+    },
+  );
+
   it("blocks an owner patient rename until publication commits", async () => {
     const world = seedPublishWorld();
     const jobId = insertPublishJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    installPublishPauseTrigger(1.2);
-    const renamer = startInteractiveOwner(`BEGIN; SELECT 1;`);
+    const lockKey = 4_030_000 + Math.floor(Math.random() * 100_000);
+    installPublishBarrierTrigger(lockKey);
+    const barrier = startInteractiveOwner(`SELECT pg_advisory_lock(${lockKey});`);
+    const renamer = startInteractiveOwner("BEGIN; SELECT 1;");
     try {
+      await barrier.ready;
       await renamer.ready;
       const publishPromise = ledger.publish(
         publishJobOf(lease),
@@ -139,16 +189,20 @@ describe("PDF publication concurrency and lock order", () => {
         publication,
         sourcesOf(world),
       );
-      expect(await waitUntilPublishPauseFired()).toBe(true);
+      expect(await waitUntilAppBlockedOnLock()).toBe(true);
       renamer.send(
         `UPDATE patients SET full_name='After Publish' WHERE clinic_id=${q(world.clinicId)} AND id=${q(world.patientId)};\nCOMMIT;\n\\q\n`,
       );
       expect(await waitUntilBackendBlockedOnLock(renamer.appName, 4_000)).toBe(true);
+      barrier.send(`SELECT pg_advisory_unlock(${lockKey});\n\\q\n`);
+      await barrier.done;
       await expect(publishPromise).resolves.toEqual(APPLIED);
       await renamer.done;
       expect(readJob(world.clinicId, jobId).status).toBe("ready");
     } finally {
+      barrier.close();
       renamer.close();
+      await barrier.done.catch(() => undefined);
       await renamer.done.catch(() => undefined);
       clearPublishPauseTrigger();
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DatabaseError, type Database } from "@eyadex/db";
+import { type Database } from "@eyadex/db";
 
 import type { PdfPublishJob, PdfPublishSources } from "../ports/pdf-artifact-ledger.ts";
 import type { LeasedPdfJob } from "../ports/pdf-job-store.ts";
@@ -105,6 +105,32 @@ export function setClinicExpirySeconds(clinicId: string, secondsFromNow: number)
   );
 }
 
+export function setClinicExpiryMs(clinicId: string, msFromNow: number): string {
+  return owner(
+    `UPDATE clinics SET expires_at=clock_timestamp()+(${msFromNow}*interval '1 millisecond')
+     WHERE id=${q(clinicId)} RETURNING expires_at::text`,
+  );
+}
+
+export function isClinicSubscriptionActive(clinicId: string): boolean {
+  return (
+    owner(`SELECT expires_at > clock_timestamp() FROM clinics WHERE id=${q(clinicId)}`) === "t"
+  );
+}
+
+export async function waitUntilDbClockAfter(
+  timestampText: string,
+  timeoutMs = 8_000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const passed = owner(`SELECT clock_timestamp() > ${q(timestampText)}::timestamptz`);
+    if (passed === "t") return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
 export function renamePatient(clinicId: string, patientId: string): void {
   owner(
     `UPDATE patients SET full_name=${q(`Renamed ${randomUUID().slice(0, 8)}`)}
@@ -174,12 +200,12 @@ export function admittedCount(): string {
 }
 
 /**
- * Wraps a real `Database` so the first `withTenant` commits on PostgreSQL and then throws a
- * `DatabaseError`, simulating a lost `COMMIT` acknowledgement without touching the driver.
+ * Wraps a real `Database` so the first `withTenant` commits on PostgreSQL and then throws an
+ * injected error, simulating a lost `COMMIT` acknowledgement without touching the driver.
  */
 export function wrapWithLostCommitAck(
   app: Database,
-  injectedError: DatabaseError,
+  injectedError: unknown,
 ): { db: Database; thrown: () => number } {
   let calls = 0;
   let thrown = 0;
@@ -194,6 +220,36 @@ export function wrapWithLostCommitAck(
           throw injectedError;
         }
         return result as T;
+      };
+    },
+  });
+  return { db, thrown: () => thrown };
+}
+
+/**
+ * Wraps a real `Database` so when the first `withTenant` rejects before commit, it throws the
+ * exact supplied transport error instead, proving non-committed errors are rethrown untouched.
+ */
+export function wrapWithTransportErrorOnReject(
+  app: Database,
+  injectedError: unknown,
+): { db: Database; thrown: () => number } {
+  let calls = 0;
+  let thrown = 0;
+  const db = new Proxy(app, {
+    get(target, prop, receiver) {
+      if (prop !== "withTenant") return Reflect.get(target, prop, receiver);
+      return async <T>(clinicId: string, fn: Parameters<Database["withTenant"]>[1]): Promise<T> => {
+        calls += 1;
+        try {
+          return (await target.withTenant(clinicId, fn)) as T;
+        } catch (error) {
+          if (calls === 1) {
+            thrown += 1;
+            throw injectedError;
+          }
+          throw error;
+        }
       };
     },
   });

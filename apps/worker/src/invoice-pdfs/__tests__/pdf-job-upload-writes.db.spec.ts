@@ -143,4 +143,57 @@ describe("PDF upload state writes", () => {
     expect(unsentRow.writer_stopped_at).not.toBeNull();
     expect(unsentRow.cleanup_due_at).not.toBeNull();
   });
+
+  it("refuses markUnknown as lost_lease after markUnsent and preserves the stamped row", async () => {
+    const world = seedWorld();
+    const jobId = insertJob(world);
+    const lease = await claim(world, jobId);
+    const uploadId = seedUploadRow(world.clinicId, jobId);
+    await expect(ledger.markUnsent(fenceOf(lease), uploadId)).resolves.toEqual(APPLIED);
+    const unsent = readUploadRows(world.clinicId, jobId)[0]!;
+    expect(unsent.state).toBe("unknown");
+    expect(unsent.writer_stopped_at).not.toBeNull();
+    expect(unsent.cleanup_due_at).not.toBeNull();
+
+    await expect(ledger.markUnknown(fenceOf(lease), uploadId)).resolves.toEqual(LOST);
+    expect(readUploadRows(world.clinicId, jobId)[0]).toEqual(unsent);
+  });
+
+  it("refuses markUnsent as lost_lease after markUnknown and preserves the unstamped row", async () => {
+    const world = seedWorld();
+    const jobId = insertJob(world);
+    const lease = await claim(world, jobId);
+    const uploadId = seedUploadRow(world.clinicId, jobId);
+    await expect(ledger.markUnknown(fenceOf(lease), uploadId)).resolves.toEqual(APPLIED);
+    const unknown = readUploadRows(world.clinicId, jobId)[0]!;
+    expect(unknown.state).toBe("unknown");
+    expect(unknown.writer_stopped_at).toBeNull();
+    expect(unknown.cleanup_due_at).not.toBeNull();
+
+    await expect(ledger.markUnsent(fenceOf(lease), uploadId)).resolves.toEqual(LOST);
+    expect(readUploadRows(world.clinicId, jobId)[0]).toEqual(unknown);
+  });
+
+  it("confirms markUploaded only when writer_stopped_at is set on the uploaded row", async () => {
+    const world = seedWorld();
+    const unstampedJobId = insertJob(world);
+    const unstampedLease = await claim(world, unstampedJobId);
+    const unstampedId = seedUploadRow(world.clinicId, unstampedJobId, { state: "uploaded" });
+    const unstampedBefore = readUploadRows(world.clinicId, unstampedJobId)[0]!;
+    expect(unstampedBefore.writer_stopped_at).toBeNull();
+
+    await expect(ledger.markUploaded(fenceOf(unstampedLease), unstampedId)).resolves.toEqual(LOST);
+    expect(readUploadRows(world.clinicId, unstampedJobId)[0]).toEqual(unstampedBefore);
+
+    const stampedJobId = insertJob(world);
+    const stampedLease = await claim(world, stampedJobId);
+    const stampedId = seedUploadRow(world.clinicId, stampedJobId, { state: "uploaded" });
+    owner(`UPDATE invoice_pdf_upload_attempts SET writer_stopped_at=clock_timestamp()
+      WHERE clinic_id=${q(world.clinicId)} AND id=${q(stampedId)}`);
+    const stampedBefore = readUploadRows(world.clinicId, stampedJobId)[0]!;
+    expect(stampedBefore.writer_stopped_at).not.toBeNull();
+
+    await expect(ledger.markUploaded(fenceOf(stampedLease), stampedId)).resolves.toEqual(OWN);
+    expect(readUploadRows(world.clinicId, stampedJobId)[0]).toEqual(stampedBefore);
+  });
 });

@@ -162,19 +162,14 @@ export function clearRetryClockLagTrigger(): void {
 }
 
 /**
- * Installs a trigger on `invoice_pdf_artifacts` insert that pauses long enough for an owner
- * update on `patients` to be observed waiting on a row lock while publication holds source locks.
- * Increments a non-transactional sequence before sleeping so callers know deterministically that
- * publication already holds its source locks before sending the competing rename.
+ * Installs a trigger on `invoice_pdf_artifacts` insert that waits on a transaction-scoped advisory
+ * lock held by the test's owner session, so publication stays open holding its source locks until
+ * the test proves the competing rename is blocked on a row lock and explicitly unlocks.
  */
-export function installPublishPauseTrigger(seconds = 1.5): void {
-  owner(`DROP SEQUENCE IF EXISTS p4b3a_test_publish_pause_seq;
-    CREATE SEQUENCE p4b3a_test_publish_pause_seq;
-    GRANT USAGE ON SEQUENCE p4b3a_test_publish_pause_seq TO eyadex_app;
-    CREATE OR REPLACE FUNCTION p4b3a_test_publish_pause() RETURNS trigger LANGUAGE plpgsql AS $$
+export function installPublishBarrierTrigger(lockKey: number): void {
+  owner(`CREATE OR REPLACE FUNCTION p4b3a_test_publish_pause() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
-      PERFORM nextval('p4b3a_test_publish_pause_seq');
-      PERFORM pg_sleep(${seconds});
+      PERFORM pg_advisory_xact_lock(${lockKey});
       RETURN NEW;
     END $$;
     DROP TRIGGER IF EXISTS p4b3a_test_publish_pause ON invoice_pdf_artifacts;
@@ -182,20 +177,7 @@ export function installPublishPauseTrigger(seconds = 1.5): void {
       FOR EACH ROW EXECUTE FUNCTION p4b3a_test_publish_pause()`);
 }
 
-export async function waitUntilPublishPauseFired(timeoutMs = 8_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const fired = owner(
-      "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM p4b3a_test_publish_pause_seq",
-    );
-    if (Number(fired) > 0) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return false;
-}
-
 export function clearPublishPauseTrigger(): void {
   owner(`DROP TRIGGER IF EXISTS p4b3a_test_publish_pause ON invoice_pdf_artifacts;
-    DROP FUNCTION IF EXISTS p4b3a_test_publish_pause();
-    DROP SEQUENCE IF EXISTS p4b3a_test_publish_pause_seq`);
+    DROP FUNCTION IF EXISTS p4b3a_test_publish_pause()`);
 }
