@@ -2,7 +2,7 @@ import { DatabaseError, sql, type Database, type IdGenerator, type Tx } from "@e
 
 import { pdfStorageKey } from "../domain/pdf-artifact.ts";
 import type { PdfUploadState } from "../domain/pdf-publication.ts";
-import type { PdfFenceAnswer } from "../ports/pdf-job-store.ts";
+import type { PdfFenceAnswer, PdfJobFence } from "../ports/pdf-job-store.ts";
 import type {
   PdfUploadAllocation,
   PdfUploadAllocationAnswer,
@@ -12,6 +12,15 @@ import type {
 
 class PdfUploadMiss extends Error {}
 
+/** الحالة اللي كتابة الدليل بتوصل الصف لها؛ `unsent` و`unknown` الاتنين بيخلّوا الصف `unknown`. */
+type UploadTarget = "uploaded" | "unknown" | "unsent";
+
+const TARGET_STATE: Readonly<Record<UploadTarget, PdfUploadState>> = {
+  uploaded: "uploaded",
+  unknown: "unknown",
+  unsent: "unknown",
+};
+
 interface UploadRow {
   readonly id: string;
   readonly attempt: number | string;
@@ -19,11 +28,15 @@ interface UploadRow {
   readonly state: PdfUploadState;
   readonly storage_key: string;
   readonly upload_deadline_at: string;
+  readonly writer_stopped_at: string | null;
   readonly window_open: boolean;
+  readonly upload_remaining_ms: string;
 }
 
 const UPLOAD_COLUMNS = sql`id,attempt,fence::text,state,storage_key,upload_deadline_at::text,
-  (upload_deadline_at>clock_timestamp()) AS window_open`;
+  writer_stopped_at::text,(upload_deadline_at>clock_timestamp()) AS window_open,
+  GREATEST(0,floor(extract(epoch FROM (upload_deadline_at-clock_timestamp()))*1000))::bigint
+    AS upload_remaining_ms`;
 
 /**
  * الحالة اللي تخلّي المحاولة صالحة للتخصيص المتكرر: `allocated` ونافذتها لسه مفتوحة، أو `uploaded`
@@ -39,7 +52,7 @@ function reusableState(row: UploadRow): ReusablePdfUploadState | undefined {
 export async function allocatePdfUpload(
   db: Database,
   ids: IdGenerator,
-  fence: PdfUploadFence,
+  fence: PdfJobFence,
 ): Promise<PdfUploadAllocationAnswer> {
   try {
     return await db.withTenant(fence.clinicId, async (tx) => {
@@ -55,6 +68,7 @@ export async function allocatePdfUpload(
         FROM invoice_pdf_jobs j
         WHERE j.clinic_id=${fence.clinicId} AND j.id=${fence.jobId}::uuid AND j.status='running'
           AND j.attempt=${fence.attempt} AND j.fence=${String(fence.fence)}
+          AND j.lease_token=${fence.leaseToken}::uuid
           AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()
           AND LEAST(j.lease_until,j.deadline_at)>clock_timestamp()
         FOR UPDATE
@@ -90,16 +104,41 @@ export function markPdfUnknown(
   return advanceUploadState(db, fence, uploadId, "unknown");
 }
 
+export function markPdfUnsent(
+  db: Database,
+  fence: PdfUploadFence,
+  uploadId: string,
+): Promise<PdfFenceAnswer> {
+  return advanceUploadState(db, fence, uploadId, "unsent");
+}
+
+/**
+ * أدلة توقّف الكاتب: الـ PUT الواحد اللي خلص (`uploaded`) والوقت اللي اتأكد فيه، أو التخصيص اللي
+ * اتوقف قبل أي طلب (`unsent`) ومعاه موعد إعادة فحص. الرفع المش واضح (`unknown`) مش بيثبت حاجة
+ * عن الكاتب، فبياخد موعد إعادة الفحص بس و`writer_stopped_at` بيفضل فاضي.
+ */
+function evidenceStamps(target: UploadTarget) {
+  if (target === "uploaded") return sql`writer_stopped_at=clock_timestamp()`;
+  if (target === "unsent") {
+    return sql`writer_stopped_at=clock_timestamp(),cleanup_due_at=clock_timestamp()`;
+  }
+  return sql`cleanup_due_at=clock_timestamp()`;
+}
+
+/**
+ * الكتابة مشروطة على الحالة `allocated` والسياج من غير رمز التأجير وبلا أي نظر لحياة المهمة:
+ * الدليل لازم يتحط حتى لو المهمة اتقاعدت والتأجير اتشال والـ PUT كان في الطيران.
+ */
 async function advanceUploadState(
   db: Database,
   fence: PdfUploadFence,
   uploadId: string,
-  target: "uploaded" | "unknown",
+  target: UploadTarget,
 ): Promise<PdfFenceAnswer> {
   try {
     return await db.withTenant(fence.clinicId, async (tx) => {
       const updated = await tx.execute<{ id: string }>(sql`UPDATE invoice_pdf_upload_attempts
-        SET state=${target}
+        SET state=${TARGET_STATE[target]},${evidenceStamps(target)}
         WHERE clinic_id=${fence.clinicId} AND id=${uploadId}::uuid AND job_id=${fence.jobId}::uuid
           AND attempt=${fence.attempt} AND fence=${String(fence.fence)} AND state='allocated'
         RETURNING id`);
@@ -112,14 +151,16 @@ async function advanceUploadState(
   }
 }
 
-async function readAttemptRow(tx: Tx, fence: PdfUploadFence): Promise<UploadRow | undefined> {
+async function readAttemptRow(tx: Tx, fence: PdfJobFence): Promise<UploadRow | undefined> {
   // Serialize with admission and publication. Read the clock after any wait on the job.
   await tx.execute(sql`SELECT id FROM invoice_pdf_jobs
     WHERE clinic_id=${fence.clinicId} AND id=${fence.jobId}::uuid FOR UPDATE`);
   const rows = await tx.execute<UploadRow>(sql`SELECT u.id,u.attempt,u.fence::text,u.state,
-      u.storage_key,u.upload_deadline_at::text,
+      u.storage_key,u.upload_deadline_at::text,u.writer_stopped_at::text,
+      GREATEST(0,floor(extract(epoch FROM (u.upload_deadline_at-clock_timestamp()))*1000))::bigint
+        AS upload_remaining_ms,
       (u.upload_deadline_at>clock_timestamp() AND j.status='running'
-        AND j.attempt=u.attempt AND j.fence=u.fence
+        AND j.attempt=u.attempt AND j.fence=u.fence AND j.lease_token=${fence.leaseToken}::uuid
         AND j.lease_until>clock_timestamp() AND j.deadline_at>clock_timestamp()) AS window_open
     FROM invoice_pdf_upload_attempts u
     JOIN invoice_pdf_jobs j ON j.clinic_id=u.clinic_id AND j.id=u.job_id
@@ -130,7 +171,7 @@ async function readAttemptRow(tx: Tx, fence: PdfUploadFence): Promise<UploadRow 
 
 async function rereadAllocation(
   db: Database,
-  fence: PdfUploadFence,
+  fence: PdfJobFence,
 ): Promise<PdfUploadAllocationAnswer> {
   return db.withTenant(fence.clinicId, async (tx) => {
     const row = await readAttemptRow(tx, fence);
@@ -138,11 +179,16 @@ async function rereadAllocation(
   });
 }
 
+/**
+ * إعادة القراءة بتجاوب `own_success` بس لو الصف في الحالة المطلوبة بنفس المحاولة والسياج. صف
+ * `unknown` من `markUnsent` بيتأكد كمان بـ `writer_stopped_at`، لأن ده الفرق بينه وبين صف كتبه
+ * `markUnknown`، وده مش دليل النداء ده.
+ */
 async function rereadState(
   db: Database,
   fence: PdfUploadFence,
   uploadId: string,
-  target: "uploaded" | "unknown",
+  target: UploadTarget,
 ): Promise<PdfFenceAnswer> {
   return db.withTenant(fence.clinicId, async (tx) => {
     const [row] = await tx.execute<UploadRow>(sql`SELECT ${UPLOAD_COLUMNS}
@@ -150,14 +196,15 @@ async function rereadState(
       WHERE clinic_id=${fence.clinicId} AND id=${uploadId}::uuid AND job_id=${fence.jobId}::uuid`);
     const own =
       row !== undefined &&
-      row.state === target &&
+      row.state === TARGET_STATE[target] &&
       Number(row.attempt) === fence.attempt &&
-      BigInt(row.fence) === fence.fence;
+      BigInt(row.fence) === fence.fence &&
+      (target !== "unsent" || row.writer_stopped_at !== null);
     return { kind: own ? "own_success" : "lost_lease" };
   });
 }
 
-function answerFromRow(row: UploadRow, fence: PdfUploadFence): PdfUploadAllocationAnswer {
+function answerFromRow(row: UploadRow, fence: PdfJobFence): PdfUploadAllocationAnswer {
   if (Number(row.attempt) !== fence.attempt || BigInt(row.fence) !== fence.fence) {
     return { kind: "lost_lease" };
   }
@@ -171,6 +218,7 @@ function toAllocation(row: UploadRow): Omit<PdfUploadAllocation, "state"> {
   return {
     uploadId: row.id,
     uploadDeadlineAt: new Date(row.upload_deadline_at),
+    uploadRemainingMs: Number(row.upload_remaining_ms),
   };
 }
 

@@ -1,15 +1,41 @@
 import type { FieldCipher } from "@eyadex/secrets";
 
+import type { PdfPublishRefusal } from "../domain/pdf-publish-check.ts";
 import type { PdfUploadState } from "../domain/pdf-publication.ts";
-import type { PdfFenceAnswer, PdfJobFence } from "./pdf-job-store.ts";
+import type { PdfFenceAnswer, PdfJobFence, LeasedPdfJob } from "./pdf-job-store.ts";
 
 /**
  * سياج محاولة الرفع: العيادة والمهمة ورقم المحاولة وعدّاد السياج.
  *
- * `leaseToken` مش جزء منه: حراسة `invoice_pdf_upload_attempts` — الحارس والكتابات المشروطة —
- * بتطابق رقم المحاولة وعدّاد السياج بس، فالنوع ده بيقول بالظبط إيه اللي بيتطابق.
+ * `leaseToken` مش جزء منه: كتابات الأدلة (`markUploaded` و`markUnsent` و`markUnknown`) وحارس
+ * `invoice_pdf_upload_attempts` بيطابقوا رقم المحاولة وعدّاد السياج بس، وبتفضل تنجح حتى بعد ما
+ * المهمة تتقاعد والتأجير يتشال، لأن دليل الكاتب لازم يتحط مهما كان حال المهمة. التخصيص نفسه
+ * (`allocateUpload`) محتاج السياج الكامل `PdfJobFence`، لأنه بيفتح نافذة رفع جديدة.
  */
 export type PdfUploadFence = Pick<PdfJobFence, "clinicId" | "jobId" | "attempt" | "fence">;
+
+/** هوية التأجير اللي النشر المسيّج بيتطلبها: العيادة والمهمة وهوية الفاتورة والسياج الكامل. */
+export type PdfPublishJob = Pick<
+  LeasedPdfJob,
+  | "clinicId"
+  | "jobId"
+  | "invoiceId"
+  | "invoiceVersion"
+  | "renderRevision"
+  | "attempt"
+  | "fence"
+  | "leaseToken"
+>;
+
+/**
+ * المصادر زي ما اترسمت عليهم: المراجع والفرع من اللقطة، وبادئة الـ renderer الموثوقة من تركيب
+ * العامل. النشر بيقارنهم بالقاعدة نفسها ومش بياخد فكرة النداء عن القيم الحالية.
+ */
+export interface PdfPublishSources {
+  readonly patientId: string;
+  readonly branchId: string;
+  readonly rendererRevision: string;
+}
 
 /** الحالات اللي المحاولة فيها لسه صالحة: تخصيص يتعاد، أو رفع خلص، أو منشور. */
 export type ReusablePdfUploadState = Extract<
@@ -21,6 +47,8 @@ export type ReusablePdfUploadState = Extract<
 export interface PdfUploadAllocation {
   readonly uploadId: string;
   readonly uploadDeadlineAt: Date;
+  /** المتبقي من نافذة الرفع بالمللي ثانية بساعة القاعدة بعد قفل المهمة، بصفر كحد أدنى. */
+  readonly uploadRemainingMs: number;
   readonly state: ReusablePdfUploadState;
 }
 
@@ -46,6 +74,14 @@ export interface PdfPublication {
   readonly plainLength: number;
 }
 
+/** إجابة النشر: إجابة السياج، أو رفض بسبب واحد ومن غير أي كتابة. */
+export type PdfPublishAnswer =
+  | PdfFenceAnswer
+  | {
+      readonly kind: "refused";
+      readonly reason: PdfPublishRefusal;
+    };
+
 /** عقد دفتر محاولات رفع الـ PDF داخل نطاق العيادة. */
 export interface PdfArtifactLedger {
   /**
@@ -53,14 +89,18 @@ export interface PdfArtifactLedger {
    *
    * التخصيص ما بيعيدش تسليح محاولة: `upload_deadline_at` مش ضمن الأعمدة اللي `eyadex_app`
    * يقدر يعدّلها، فالمحاولة اللي نافذتها قفلت أو حالتها `unknown` بترجّع `lost_lease`.
+   * الإدراج وإعادة استخدام صف `allocated` حي بيتشترطوا بالسياج الكامل مع رمز التأجير؛ صف
+   * `uploaded` أو `published` بيتأكد برقم المحاولة والسياج بس، لأن رمز التأجير بيتشال لما
+   * المهمة تقف عن الشغل.
    *
-   * @param fence سياج المحاولة
+   * @param fence سياج المحاولة الكامل
    * @returns التخصيص مع نوع الإجابة، أو `lost_lease` من غير أي بيانات
    */
-  allocateUpload(fence: PdfUploadFence): Promise<PdfUploadAllocationAnswer>;
+  allocateUpload(fence: PdfJobFence): Promise<PdfUploadAllocationAnswer>;
 
   /**
-   * يسجّل إن الرفع خلص: `allocated → uploaded` بشرط تطابق السياج والحالة.
+   * يسجّل إن الرفع خلص: `allocated → uploaded` بشرط تطابق السياج والحالة، وبيختم
+   * `writer_stopped_at` لأن الـ PUT الواحد اللي اتأكد منه خلص فعلًا.
    *
    * @param fence سياج المحاولة
    * @param uploadId معرّف محاولة الرفع
@@ -70,7 +110,19 @@ export interface PdfArtifactLedger {
   markUploaded(fence: PdfUploadFence, uploadId: string): Promise<PdfFenceAnswer>;
 
   /**
-   * يسجّل إن الرفع مينفعش يتأكد: `allocated → unknown` بشرط تطابق السياج والحالة.
+   * يسجّل إن التخصيص اتوقف قبل ما أي طلب `PUT` يتبعت: `allocated → unknown` بشرط تطابق السياج
+   * والحالة، وبيختم `writer_stopped_at` و`cleanup_due_at` مع بعض.
+   *
+   * @param fence سياج المحاولة
+   * @param uploadId معرّف محاولة الرفع
+   * @returns `applied`، أو `own_success` لو الصف `unknown` بنفس المحاولة والسياج و`writer_stopped_at`
+   *   مختم، أو `lost_lease` في أي حالة تانية — ومنها صف `unknown` كتبته `markUnknown`
+   */
+  markUnsent(fence: PdfUploadFence, uploadId: string): Promise<PdfFenceAnswer>;
+
+  /**
+   * يسجّل إن الرفع مينفعش يتأكد: `allocated → unknown` بشرط تطابق السياج والحالة، من غير
+   * `writer_stopped_at` لأن نتيجة `PUT` مش واضحة مش بتثبت حاجة، وبيحط `cleanup_due_at`.
    *
    * @param fence سياج المحاولة
    * @param uploadId معرّف محاولة الرفع
@@ -80,25 +132,30 @@ export interface PdfArtifactLedger {
   markUnknown(fence: PdfUploadFence, uploadId: string): Promise<PdfFenceAnswer>;
 
   /**
-   * ينشر أثر PDF: مهمة `running` بمحاولة `uploaded` بتطلع `ready`، والأثر بيتسجّل `ready`.
+   * ينشر أثر PDF بعد ما يتحقق: العيادة لسه مؤهلة، المهمة من نفس الـ renderer، وكل المصادر لسه
+   * زي ما اترسمت. الأثر `ready`، والمحاولة `published`، والمهمة `ready`.
    *
-   * المعاملة واحدة وبالترتيب ده: قفل صف المهمة، قفل صف المحاولة، إدراج الأثر، تحويل المحاولة
-   * لـ `published`، وتحويل المهمة لـ `ready` مع `ready_until` = `expires_at` بتاع الأثر وتفريغ
-   * أعمدة التأجير. أي خطوة ما ترجّعش صف بترجّع المعاملة كلها، والرد بيتبني من إعادة قراءة في
-   * معاملة جديدة.
+   * المعاملة واحدة: قفل المصادر `FOR SHARE` بترتيب القبول (المراجع، الفاتورة، الفرع، العيادة)،
+   * قراءة الحقائق بعد الأقفال، قفل صف المهمة والتأكد من الملكية قبل أي قرار، قفل صف المحاولة،
+   * إدراج الأثر، تحويل المحاولة لـ `published`، وتحويل المهمة لـ `ready` مع `ready_until` =
+   * `expires_at` بتاع الأثر وتفريغ أعمدة التأجير. الرفض بيرجّع المعاملة كلها ومن غير أي كتابة،
+   * وأي خطوة ما ترجّعش صف بترجّعها كمان، والرد بيتبني من إعادة قراءة في معاملة جديدة. الملكية
+   * بتتقر قبل أي قرار، فمهمة مش مملوكة `lost_lease` مهما كانت المصادر.
    *
    * طول النص الصريح بيتحقق منه قبل ما أي معاملة تفتح، فالخروج عن الحدود `RangeError` مش
    * `lost_lease`.
    *
-   * @param fence سياج المحاولة
+   * @param job هوية التأجير الكاملة
    * @param uploadId معرّف محاولة الرفع
    * @param publication طول النص الصريح ومفتاح التشفير اللي الملف اتختم بيه
-   * @returns `applied`، أو `own_success` لو الأثر منشور قبل كده بنفس السياج ونفس المحاولة ونفس
-   *   الحمولة، أو `lost_lease` في أي حالة تانية
+   * @param sources المراجع والفرع زي ما اترسموا وبادئة الـ renderer الموثوقة
+   * @returns `applied`، أو `own_success` لو الأثر منشور قبل كده بنفس السياج ونفس الحمولة، أو
+   *   `refused` بسبب واحد، أو `lost_lease` في أي حالة تانية
    */
   publish(
-    fence: PdfUploadFence,
+    job: PdfPublishJob,
     uploadId: string,
     publication: PdfPublication,
-  ): Promise<PdfFenceAnswer>;
+    sources: PdfPublishSources,
+  ): Promise<PdfPublishAnswer>;
 }

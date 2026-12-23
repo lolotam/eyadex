@@ -31,6 +31,7 @@ interface JobRow {
 interface LeaseRow extends JobRow {
   readonly lease_until: string;
   readonly deadline_at: string;
+  readonly deadline_remaining_ms: string;
 }
 
 const JOB_COLUMNS = sql`id,invoice_id,invoice_version,render_revision,status,attempt,retry_count,fence,
@@ -67,7 +68,9 @@ export async function claimPdfJob(
           AND j.attempt=${current.attempt} AND j.fence=${current.fence}
           AND (j.status='queued' OR (j.status='retry_wait' AND j.next_attempt_at<=clock_timestamp()))
         RETURNING id,invoice_id,invoice_version,render_revision,status,attempt,retry_count,fence,
-          lease_token,clinic_slot,lease_until::text,deadline_at::text`);
+          lease_token,clinic_slot,lease_until::text,deadline_at::text,
+          GREATEST(0,floor(extract(epoch FROM (deadline_at-clock_timestamp()))*1000))::bigint
+            AS deadline_remaining_ms`);
       const leased = updated[0];
       if (!leased) throw new PdfClaimMiss();
       return { kind: "claimed", job: toLease(clinicId, leased) };
@@ -113,6 +116,8 @@ async function recoverExpiredJobs(tx: Tx, clinicId: string): Promise<void> {
 }
 
 function toLease(clinicId: string, row: LeaseRow): LeasedPdfJob {
+  // `RETURNING` evaluates its clock after the row is written, so the remaining duration is sampled
+  // after the lease's own sample: it can only under-report, never hand out time the lease does not have.
   return {
     clinicId,
     jobId: row.id,
@@ -124,5 +129,6 @@ function toLease(clinicId: string, row: LeaseRow): LeasedPdfJob {
     leaseToken: row.lease_token!,
     leaseUntil: new Date(row.lease_until),
     deadlineAt: new Date(row.deadline_at),
+    deadlineRemainingMs: Number(row.deadline_remaining_ms),
   };
 }

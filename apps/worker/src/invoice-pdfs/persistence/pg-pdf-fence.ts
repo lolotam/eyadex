@@ -7,7 +7,8 @@ import {
 } from "../domain/pdf-job-failure.ts";
 import type { PdfFenceAnswer, PdfJobFence } from "../ports/pdf-job-store.ts";
 
-class PdfFenceMiss extends Error {}
+/** إخفاق السياج: الصف المش قفل مش بتاع النداء، مش حي، أو الكتابة المسلّمة رجعت صفر صفوف. */
+export class PdfFenceMiss extends Error {}
 
 interface FenceRow {
   readonly status: string;
@@ -26,12 +27,16 @@ interface FenceRow {
   readonly delay_120_matches: boolean | null;
 }
 
+// #199: the schedule expression (`next_attempt_at`) is evaluated when the UPDATE starts, while
+// `invoice_pdf_job_clock` stamps `updated_at` when the row is written, so a genuine retry can only be
+// earlier than `updated_at + delay` by the gap between the two. One-sided window: the upper bound stays
+// exact, and one second is far below the 90-second tier spacing, so the other tier still misses.
 const FENCE_COLUMNS = sql`status,attempt,retry_count,fence,lease_token,lease_until::text,
   deadline_at::text,next_attempt_at::text,updated_at::text,clinic_slot,cleanup_due_at::text,error_code,
-  abs(extract(epoch FROM (next_attempt_at-(updated_at+interval '30 seconds'))))<0.001
-    AS delay_30_matches,
-  abs(extract(epoch FROM (next_attempt_at-(updated_at+interval '120 seconds'))))<0.001
-    AS delay_120_matches`;
+  (next_attempt_at<=updated_at+interval '30 seconds'
+    AND next_attempt_at>=updated_at+interval '30 seconds'-interval '1 second') AS delay_30_matches,
+  (next_attempt_at<=updated_at+interval '120 seconds'
+    AND next_attempt_at>=updated_at+interval '120 seconds'-interval '1 second') AS delay_120_matches`;
 
 export async function heartbeatPdfJob(db: Database, fence: PdfJobFence): Promise<PdfFenceAnswer> {
   try {
@@ -91,7 +96,19 @@ export async function failPdfJob(
   }
 }
 
-async function lockLiveRow(tx: Tx, fence: PdfJobFence): Promise<FenceRow> {
+/**
+ * يقفل صف المهمة `FOR UPDATE` ويتأكد من السياج الكامل الحي، لكل كتابة مسلّمة على مهمة شغّالة.
+ *
+ * `WHERE` بيتفحص قبل ما القفل يتاخد، فلو المعاملة استنّت على قفل تاني ورجع الصف من غير تعديل،
+ * PostgreSQL مش بيعيد فحص الشرط ولا بيعيد حساب أي ساعة؛ عشان كده الملكية (المحاولة والسياج
+ * ورمز التأجير) بتتقر من الصف اللي رجع بعد القفل، والحيوية (`status` والساعتين) بتتقر في جملة
+ * منفصلة بعده. أي حاجة تانية `PdfFenceMiss`.
+ *
+ * @param tx معاملة العيادة
+ * @param fence سياج المحاولة الكامل
+ * @returns الصف كما قرأه بعد القفل
+ */
+export async function lockLiveRow(tx: Tx, fence: PdfJobFence): Promise<FenceRow> {
   const [current] = await tx.execute<FenceRow>(sql`SELECT ${FENCE_COLUMNS} FROM invoice_pdf_jobs
     WHERE clinic_id=${fence.clinicId} AND id=${fence.jobId} FOR UPDATE`);
   if (!current || !sameFence(current, fence)) throw new PdfFenceMiss();
