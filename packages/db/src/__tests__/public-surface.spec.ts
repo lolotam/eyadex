@@ -20,11 +20,17 @@ describe("@eyadex/db public surface", () => {
     expect(db.asDatabaseError).toBe(asDatabaseError);
   });
 
-  it("gives the dispatcher a claim, a fixed purge, ping and close only — no general transaction", () => {
+  it("gives the dispatcher a claim, two fixed purges, ping and close only — no general transaction", () => {
     const outbox = db.createDispatcherOutbox({
       url: "postgres://eyadex_dispatcher:unused@127.0.0.1:1/eyadex",
     });
-    expect(Object.keys(outbox).sort()).toEqual(["claimNext", "close", "ping", "purgeExpired"]);
+    expect(Object.keys(outbox).sort()).toEqual([
+      "claimNext",
+      "close",
+      "ping",
+      "purgeExpired",
+      "purgeInvoicePdfEvidence",
+    ]);
   });
 
   it("refuses dispatcher options out of range before connecting", () => {
