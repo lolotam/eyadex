@@ -1,9 +1,18 @@
 import { sql, type Database } from "@eyadex/db";
 
 import type { PdfPublishRefusal } from "../domain/pdf-publish-check.ts";
+import type { PdfPublishAnswer, PdfPublishJob } from "../ports/pdf-artifact-ledger.ts";
 import type { PdfFenceAnswer } from "../ports/pdf-job-store.ts";
-import type { PdfPublishAnswer } from "../ports/pdf-artifact-ledger.ts";
-import type { PdfPublishRequest } from "./pg-pdf-publish.ts";
+
+/**
+ * ما إعادة القراءة بتحتاجه لتحديد النشر: هوية التأجير ومعرّف المحاولة، وما أكتر. المصادر
+ * والحمولة مش جزء منها عمدًا: إعادة نداء مشروع لنشر اتكتب قبل كده لازم تتأكد حتى لو المصادر
+ * اتغيّرت بعده.
+ */
+export interface PdfPublishIdentity {
+  readonly job: PdfPublishJob;
+  readonly uploadId: string;
+}
 
 /**
  * ما الأثر المنشور بيسجّله، محسوب من الـdomain قبل ما المعاملة تفتح. إعادة القراءة بتطابق بيه
@@ -23,18 +32,18 @@ export interface PdfArtifactPayload {
  * اللي الإخفاق حمله، أو `lost_lease` لو ما حملش سبب.
  *
  * @param db قاعدة البيانات
- * @param request هوية التأجير ومعرّف المحاولة وما بيتسجّل مع الأثر والمصادر
+ * @param identity هوية التأجير ومعرّف المحاولة
  * @param payload ما الأثر المنشور بيسجّله، بنفس القيم اللي المعاملة كانت هتكتبها
  * @param reason سبب الرفض اللي الإخفاق حمله، أو `undefined` لو ما حملش سبب
  * @returns `own_success` لو النشر ده ظاهر، وإلا الرد اللي الإخفاق بيطلبه
  */
 export async function answerMiss(
   db: Database,
-  request: PdfPublishRequest,
+  identity: PdfPublishIdentity,
   payload: PdfArtifactPayload,
   reason: PdfPublishRefusal | undefined,
 ): Promise<PdfPublishAnswer> {
-  const again = await rereadPublication(db, request, payload);
+  const again = await rereadPublication(db, identity, payload);
   if (again.kind === "own_success") return again;
   return reason === undefined ? { kind: "lost_lease" } : { kind: "refused", reason };
 }
@@ -51,7 +60,7 @@ export async function answerMiss(
  * محله.
  *
  * @param db قاعدة البيانات
- * @param request هوية التأجير ومعرّف المحاولة وما بيتسجّل مع الأثر والمصادر
+ * @param identity هوية التأجير ومعرّف المحاولة
  * @param payload ما الأثر المنشور بيسجّله، بنفس القيم اللي المعاملة كانت هتكتبها
  * @param error الخطأ الأصلي اللي اترفع بعد ما جسم المعاملة كمّل
  * @returns `own_success` لو النشر ده ظاهر
@@ -59,13 +68,13 @@ export async function answerMiss(
  */
 export async function answerAfterError(
   db: Database,
-  request: PdfPublishRequest,
+  identity: PdfPublishIdentity,
   payload: PdfArtifactPayload,
   error: unknown,
 ): Promise<PdfPublishAnswer> {
   let again: PdfFenceAnswer;
   try {
-    again = await rereadPublication(db, request, payload);
+    again = await rereadPublication(db, identity, payload);
   } catch {
     throw error;
   }
@@ -81,10 +90,10 @@ export async function answerAfterError(
  */
 async function rereadPublication(
   db: Database,
-  request: PdfPublishRequest,
+  identity: PdfPublishIdentity,
   payload: PdfArtifactPayload,
 ): Promise<PdfFenceAnswer> {
-  const { job, uploadId } = request;
+  const { job, uploadId } = identity;
   return db.withTenant(job.clinicId, async (tx) => {
     const rows = await tx.execute<{ own: boolean }>(sql`SELECT (
         j.status='ready' AND j.attempt=${job.attempt} AND j.fence=${String(job.fence)}

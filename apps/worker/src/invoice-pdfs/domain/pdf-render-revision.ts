@@ -42,6 +42,28 @@ export function pdfRendererPrefix(renderRevision: string): string {
   return renderRevision.slice(0, renderRevision.indexOf(":"));
 }
 
+// بادئة الـ renderer الموثوقة إعداد نشر: حروف وأرقام و`_` و`.` و`-` فقط، ومن غير أي `:`،
+// فما تقدرش تتعارض مع هوية رسم كاملة ولا تتسلل منها مقاطع.
+const TRUSTED_RENDERER_REVISION = /^[A-Za-z0-9_.-]{1,250}$/;
+
+/**
+ * يتحقق من بادئة الـ renderer الموثوقة للعامل ويعيدها كما هي.
+ *
+ * القيمة دي هي اللي الالتقاط بيصفّي بيها مهامه (P4b-3b): المهمة اللي بادئتها مش دي تتخطّى
+ * ومش بتتحسب ولا بتفشل ولا بتتقاعد من هنا. عشان كده الشكل ضيّق: من حرف واحد لـ 250، ومن غير
+ * نقطتين ولا مسافات ولا أسطر، عشان ما توصلكش قيمة مش بادئة أصلًا.
+ *
+ * @param text البادئة كما جاءت من تركيب الـ deployment
+ * @returns نفس النص بعد التحقق
+ * @throws TypeError لو النص مش بالشكل المسموح
+ */
+export function pdfTrustedRendererRevision(text: string): string {
+  if (typeof text !== "string" || !TRUSTED_RENDERER_REVISION.test(text)) {
+    throw new TypeError("invalid PDF renderer revision");
+  }
+  return text;
+}
+
 /**
  * يقارن هوية الرسم بمراجعات العرض المقروءة. بادئة الـ renderer إعداد نشر ولا تُقارن هنا.
  * @param renderRevision هوية الرسم التي حملتها المهمة

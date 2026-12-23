@@ -71,6 +71,7 @@ describe("PDF publication liveness across lock waits", () => {
     try {
       await holder.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       expect(isJobLeaseLive(world.clinicId, jobId)).toBe(true);
       expect(await waitUntilDbClockAfter(leaseUntil)).toBe(true);
@@ -101,6 +102,7 @@ describe("PDF publication liveness across lock waits", () => {
     try {
       await holder.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       expect(isJobLeaseLive(world.clinicId, jobId)).toBe(true);
       expect(await waitUntilDbClockAfter(leaseUntil)).toBe(true);
@@ -131,6 +133,7 @@ describe("PDF publication liveness across lock waits", () => {
     try {
       await holder.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       expect(isJobLeaseLive(world.clinicId, jobId)).toBe(true);
       expect(await waitUntilDbClockAfter(leaseUntil)).toBe(true);
@@ -162,6 +165,7 @@ describe("PDF publication liveness across lock waits", () => {
     try {
       await holder.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       expect(isJobLeaseLive(world.clinicId, jobId)).toBe(true);
       expect(await waitUntilDbClockAfter(leaseUntil)).toBe(true);

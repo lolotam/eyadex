@@ -74,6 +74,7 @@ describe("PDF publication concurrency and lock order", () => {
           publication,
           sourcesOf(world),
         );
+        void publishPromise.catch(() => undefined);
         expect(await waitUntilAppBlockedOnLock()).toBe(true);
         holder.send(`${updateSql(world.clinicId)}\nCOMMIT;\n\\q\n`);
         await holder.done;
@@ -105,6 +106,7 @@ describe("PDF publication concurrency and lock order", () => {
     try {
       await admission.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       admission.send(`UPDATE invoice_pdf_jobs
         SET status='superseded',error_code='superseded',fence=fence+1,clinic_slot=NULL,
@@ -154,6 +156,7 @@ describe("PDF publication concurrency and lock order", () => {
           publication,
           sourcesOf(world),
         );
+        void publishPromise.catch(() => undefined);
         expect(await waitUntilAppBlockedOnLock()).toBe(true);
         expect(isClinicSubscriptionActive(world.clinicId)).toBe(true);
         expect(await waitUntilDbClockAfter(expiresAt)).toBe(true);
@@ -186,6 +189,7 @@ describe("PDF publication concurrency and lock order", () => {
       await barrier.ready;
       await renamer.ready;
       publishPromise = ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world));
+      void publishPromise.catch(() => undefined);
       expect(await waitUntilAppBlockedOnLock()).toBe(true);
       renamer.send(
         `UPDATE patients SET full_name='After Publish' WHERE clinic_id=${q(world.clinicId)} AND id=${q(world.patientId)};\nCOMMIT;\n\\q\n`,

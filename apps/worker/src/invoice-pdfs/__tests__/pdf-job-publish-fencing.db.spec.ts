@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { DatabaseError } from "@eyadex/db";
 import { FieldCipher } from "@eyadex/secrets";
 
+import { PdfCauseError } from "../domain/pdf-artifact.ts";
 import { PgPdfArtifactLedger } from "../persistence/pg-pdf-artifact-ledger.ts";
 import { readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
@@ -141,9 +142,12 @@ describe("PDF publication fencing and failure evidence", () => {
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     installReadyWriteBlock("error");
     try {
-      await expect(
-        ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-      ).rejects.toBeInstanceOf(DatabaseError);
+      const failure = await ledger
+        .publish(publishJobOf(lease), uploadId, publication, sourcesOf(world))
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfCauseError);
+      expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+      expect((failure as PdfCauseError).cause).toBeInstanceOf(DatabaseError);
       expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
       expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("uploaded");
       expect(readJob(world.clinicId, jobId).status).toBe("running");

@@ -41,12 +41,14 @@ export async function claimPdfJob(
   db: Database,
   ids: IdGenerator,
   clinicId: string,
+  rendererRevision: string,
 ): Promise<PdfClaim> {
   try {
     return await db.withTenant(clinicId, async (tx) => {
-      await recoverExpiredJobs(tx, clinicId);
+      await recoverExpiredJobs(tx, clinicId, rendererRevision);
       const [selected] = await tx.execute<JobRow>(sql`SELECT ${JOB_COLUMNS} FROM invoice_pdf_jobs
-        WHERE clinic_id=${clinicId} AND (status='queued'
+        WHERE clinic_id=${clinicId} AND split_part(render_revision,':',1) = ${rendererRevision}
+          AND (status='queued'
           OR (status='retry_wait' AND next_attempt_at<=clock_timestamp()))
         ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!selected) return { kind: "empty" };
@@ -81,9 +83,21 @@ export async function claimPdfJob(
   }
 }
 
-async function recoverExpiredJobs(tx: Tx, clinicId: string): Promise<void> {
+/**
+ * يستعيد حتى عشرين مهمة `running` انتهى تأجيرها في معاملة الالتقاط نفسها.
+ *
+ * الاستعادة كتابة فشل، فبتصفّي ببادئة الـ renderer الموثوقة زي الاختيار بالظبط: عامل ما
+ * بيفشلش مهمة قبّلها deployment تاني. الصف الغريب بيتخطّى وما بيتحسبش ضمن العشرين. البادئة
+ * مش مفهرسة ومفيش فهرس بيتضاف: عيادة عندها عشرة مهام حيّة على الأكثر (ADR-0041).
+ */
+async function recoverExpiredJobs(
+  tx: Tx,
+  clinicId: string,
+  rendererRevision: string,
+): Promise<void> {
   const expired = await tx.execute<JobRow>(sql`SELECT ${JOB_COLUMNS} FROM invoice_pdf_jobs
     WHERE clinic_id=${clinicId} AND status='running' AND lease_until<=clock_timestamp()
+      AND split_part(render_revision,':',1) = ${rendererRevision}
     ORDER BY created_at,id LIMIT 20 FOR UPDATE SKIP LOCKED`);
   for (const candidate of expired) {
     const [current] = await tx.execute<JobRow>(sql`SELECT ${JOB_COLUMNS} FROM invoice_pdf_jobs
@@ -108,6 +122,7 @@ async function recoverExpiredJobs(tx: Tx, clinicId: string): Promise<void> {
         deadline_at=NULL,next_attempt_at=${nextAttempt},clinic_slot=${slot},cleanup_due_at=${cleanup},
         error_code='lease_expired'
       WHERE clinic_id=${clinicId} AND id=${current.id} AND status='running'
+        AND split_part(render_revision,':',1) = ${rendererRevision}
         AND attempt=${current.attempt} AND fence=${current.fence} AND lease_token=${current.lease_token}
         AND lease_until<=clock_timestamp()
       RETURNING id`);

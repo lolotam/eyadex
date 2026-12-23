@@ -2,7 +2,8 @@
 
 Status: accepted for the ledger design and staging validation. Production migration and activation remain on HOLD.
 Date: 2026-11-07
-Related: ADR-0022 (retention), ADR-0037 (renderer); migrations 0077-0078.
+Related: ADR-0022 (retention), ADR-0037 (renderer), ADR-0040 (artifact sealing), ADR-0041 (job
+execution); migrations 0077-0078.
 
 ## Context
 
@@ -255,6 +256,14 @@ only.
 updated_at + delay` (#199). The schedule expression is evaluated before the job-clock trigger
 stamps `updated_at`, so a genuine write can only be earlier. The upper bound, the other tier and a
 missing schedule are still rejected exactly.
+
+## P4b-3b: execution under one deadline
+
+The decisions of P4b-3b are recorded in [ADR-0041](0041-invoice-pdf-job-execution.md), which keeps this
+file under its 300-line limit: the renderer prefix that owns its jobs, the clock after the last write
+(#206), eligibility before printable data, the sealing reference of ADR-0040, the database failure
+boundary, the hardened store, the logo source, the budget rule, and the execution under one budget and
+one heartbeat. Nothing of that slice is registered.
 
 ## Release boundary (unchanged)
 

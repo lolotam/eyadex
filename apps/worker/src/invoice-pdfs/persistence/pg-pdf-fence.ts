@@ -10,7 +10,8 @@ import type { PdfFenceAnswer, PdfJobFence } from "../ports/pdf-job-store.ts";
 /** إخفاق السياج: الصف المش قفل مش بتاع النداء، مش حي، أو الكتابة المسلّمة رجعت صفر صفوف. */
 export class PdfFenceMiss extends Error {}
 
-interface FenceRow {
+/** صف المهمة كما اتقرأ بعد قفلها؛ مواعيد التأجير ما بتتغيّر بعدها فهي مرجع كل مقارنة بالساعة. */
+export interface FenceRow {
   readonly status: string;
   readonly attempt: number | string;
   readonly retry_count: number | string;
@@ -88,6 +89,9 @@ export async function failPdfJob(
           AND lease_until>clock_timestamp() AND deadline_at>clock_timestamp()
         RETURNING id`);
       if (updated.length !== 1) throw new PdfFenceMiss();
+      // #206: only a terminal write releases the slot and can wait on the capacity row; a retry_wait
+      // write keeps the slot and cannot wait, so it needs no second clock sample.
+      if (outcome.status !== "retry_wait") await assertLeaseCurrent(tx, current);
       return { kind: "applied" };
     });
   } catch (error) {
@@ -117,6 +121,34 @@ export async function lockLiveRow(tx: Tx, fence: PdfJobFence): Promise<FenceRow>
     FROM invoice_pdf_jobs WHERE clinic_id=${fence.clinicId} AND id=${fence.jobId}`);
   if (!fresh?.live) throw new PdfFenceMiss();
   return current;
+}
+
+/**
+ * يقارن مواعيد التأجير الملتقطة تحت القفل بساعة القاعدة في جملة منفصلة بعد الكتابة (#206).
+ *
+ * الكتابة النهائية بتفضّي خانة العيادة، ومشغّل القيد بيتستنّى على صف `invoice_pdf_capacity`
+ * العالمي؛ القفل بيوقف التغيير مش الوقت، والشرطين في `WHERE` اتقيموا قبل الانتظار، فميعاد
+ * التأجير الملتقط هو الدليل الوحيد على الوقت اللي عدى. تأجير أو مهلة فاتت بترمي `PdfFenceMiss`
+ * فالمعاملة بترجّع والمهمة تفضل `running` لاستعادة انتهاء التأجير.
+ *
+ * القيم بتتعدّي عبر `::text::timestamptz` عمدًا: postgres.js بيسلسل النص اللي القاعدة بتلقّاه
+ * كـ `timestamptz` بميلي ثانية فقط، فالمقارنة المباشرة بتقصّ الميكروثانية.
+ *
+ * @param tx معاملة العيادة
+ * @param current الصف كما قرأه `lockLiveRow` بعد القفل
+ * @throws PdfFenceMiss لو التأجير أو المهلة فاتت، أو مواعيدهما مش موجودة أصلًا
+ */
+export async function assertLeaseCurrent(
+  tx: Tx,
+  current: Pick<FenceRow, "lease_until" | "deadline_at">,
+): Promise<void> {
+  const { lease_until, deadline_at } = current;
+  if (lease_until === null || deadline_at === null) throw new PdfFenceMiss();
+  const [row] = await tx.execute<{ live: boolean }>(
+    sql`SELECT (${lease_until}::text::timestamptz>clock_timestamp()
+      AND ${deadline_at}::text::timestamptz>clock_timestamp()) AS live`,
+  );
+  if (row?.live !== true) throw new PdfFenceMiss();
 }
 
 async function rereadAfterMiss(

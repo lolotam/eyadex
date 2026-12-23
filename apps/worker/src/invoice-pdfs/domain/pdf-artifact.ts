@@ -136,6 +136,25 @@ const MAPPINGS: Readonly<Record<PdfFailureCause, PdfFailureMapping>> = {
 };
 
 /**
+ * يغلّف أي خطأ يخرج من محوّل PostgreSQL برمز ثابت، عشان السجل ما يحملش تفاصيل الاتصال.
+ *
+ * الخطأ المصنّف وخطأ البرمجة (`TypeError` و`RangeError`) بيرجعوا كما هما: الأول معناه إن
+ * التصنيف حصل في مكانه، والتاني خلل ثابت يستحق تحقيق مش إعادة محاولة. أي حاجة تانية — انقطاع
+ * اتصال، خطأ من القاعدة، إقرار `COMMIT` ضايع — بتتغلّف كـ `pdf_db_unavailable` مع الأصل
+ * محفوظ في `cause`. بيتطبّق على حدود المحوّل حولّ النداء كله، فيشمل كمان خطأ اترفع جوه إعادة
+ * قراءة.
+ *
+ * @param error الخطأ كما وصل من المحوّل
+ * @returns نفس الخطأ لو مصنّف أو خلل برمجة، وإلا `PdfCauseError` بـ `pdf_db_unavailable`
+ */
+export function pdfDbFailure(error: unknown): unknown {
+  if (error instanceof PdfCauseError || error instanceof TypeError || error instanceof RangeError) {
+    return error;
+  }
+  return new PdfCauseError("pdf_db_unavailable", { cause: error });
+}
+
+/**
  * يحوّل سببًا معروفًا لرمز فشل عام مسموح ولرمز سجل ثابت.
  *
  * مفيش ترميز جديد ولا هجرة جديدة: كل الفشل بيرجع لرمز من الكتالوج العام.

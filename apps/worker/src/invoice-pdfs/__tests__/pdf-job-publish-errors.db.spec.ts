@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { DatabaseError, type Database } from "@eyadex/db";
 import { FieldCipher } from "@eyadex/secrets";
 
+import { PdfCauseError } from "../domain/pdf-artifact.ts";
 import { PgPdfArtifactLedger } from "../persistence/pg-pdf-artifact-ledger.ts";
 import { readJob, readUploadRows, seedUploadRow } from "./pdf-job-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
@@ -106,9 +107,12 @@ describe("PDF publication transaction error boundaries", () => {
     const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
     installReadyWriteBlock("error");
     try {
-      await expect(
-        flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-      ).rejects.toBe(transportError);
+      const failure = await flakyLedger
+        .publish(publishJobOf(lease), uploadId, publication, sourcesOf(world))
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfCauseError);
+      expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+      expect((failure as PdfCauseError).cause).toBe(transportError);
       expect(wrapped.thrown()).toBe(1);
       expect(wrapped.calls()).toBe(1);
       expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
@@ -131,9 +135,12 @@ describe("PDF publication transaction error boundaries", () => {
     const wrapped = wrapWithStartError(app, startError);
     const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
 
-    await expect(
-      flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-    ).rejects.toBe(startError);
+    const failure = await flakyLedger
+      .publish(publishJobOf(lease), uploadId, publication, sourcesOf(world))
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(PdfCauseError);
+    expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+    expect((failure as PdfCauseError).cause).toBe(startError);
     expect(wrapped.thrown()).toBe(1);
     expect(wrapped.calls()).toBe(1);
     expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
@@ -156,9 +163,12 @@ describe("PDF publication transaction error boundaries", () => {
     const wrapped = wrapWithLostCommitAndFailedReread(app, original, rereadError);
     const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
 
-    await expect(
-      flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-    ).rejects.toBe(original);
+    const failure = await flakyLedger
+      .publish(publishJobOf(lease), uploadId, publication, sourcesOf(world))
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(PdfCauseError);
+    expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+    expect((failure as PdfCauseError).cause).toBe(original);
     expect(wrapped.calls()).toBe(2);
     expect(readArtifactRows(world.clinicId, jobId)).toHaveLength(1);
     expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("published");
@@ -180,9 +190,12 @@ describe("PDF publication transaction error boundaries", () => {
     const wrapped = wrapWithLostCommitAndFailedReread(app, original, rereadError);
     const flakyLedger = new PgPdfArtifactLedger(wrapped.db, { newId: randomUUID });
 
-    await expect(
-      flakyLedger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
-    ).rejects.toBe(original);
+    const failure = await flakyLedger
+      .publish(publishJobOf(lease), uploadId, publication, sourcesOf(world))
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(PdfCauseError);
+    expect((failure as PdfCauseError).pdfCause).toBe("pdf_db_unavailable");
+    expect((failure as PdfCauseError).cause).toBe(original);
     expect(wrapped.calls()).toBe(2);
     expect(readArtifactRows(world.clinicId, jobId)).toHaveLength(1);
     expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("published");
