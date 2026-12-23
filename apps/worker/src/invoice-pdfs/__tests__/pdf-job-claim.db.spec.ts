@@ -59,6 +59,11 @@ function expectLease(job: LeasedPdfJob, world: World, jobId: string): void {
   expect(job.leaseUntil.getTime()).toBe(job.deadlineAt.getTime());
   expect(secondsFromDbNow(job.leaseUntil.toISOString())).toBeGreaterThan(55);
   expect(secondsFromDbNow(job.leaseUntil.toISOString())).toBeLessThan(65);
+  expect(Number.isInteger(job.deadlineRemainingMs)).toBe(true);
+  expect(job.deadlineRemainingMs).toBeGreaterThan(0);
+  expect(job.deadlineRemainingMs).toBeLessThanOrEqual(60_000);
+  const dbRemainingMs = secondsFromDbNow(job.deadlineAt.toISOString()) * 1000;
+  expect(Math.abs(job.deadlineRemainingMs - dbRemainingMs)).toBeLessThan(5_000);
 }
 
 describe("PDF oldest-due claim", () => {

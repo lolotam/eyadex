@@ -22,6 +22,7 @@ import {
   LOST,
   allocated,
   createUploadLedger,
+  expectUploadRemainingMs,
   expectedAllocation,
   fenceOf,
   resetUploadWorld,
@@ -76,6 +77,11 @@ describe("PDF upload allocation", () => {
       terminal_at: null,
     });
     expect(new Date(rows[0]!.upload_deadline_at).getTime()).toBe(answer.uploadDeadlineAt.getTime());
+    expect(Number.isInteger(answer.uploadRemainingMs)).toBe(true);
+    expect(answer.uploadRemainingMs).toBeGreaterThan(0);
+    expect(answer.uploadRemainingMs).toBeLessThanOrEqual(60_000);
+    const dbRemainingMs = secondsFromDbNow(rows[0]!.upload_deadline_at) * 1000;
+    expect(Math.abs(answer.uploadRemainingMs - dbRemainingMs)).toBeLessThan(5_000);
     expect(secondsFromDbNow(rows[0]!.upload_deadline_at)).toBeGreaterThan(55);
     expect(secondsFromDbNow(rows[0]!.upload_deadline_at)).toBeLessThan(65);
     const job = readJob(world.clinicId, jobId);
@@ -99,9 +105,32 @@ describe("PDF upload allocation", () => {
     await expect(ledger.allocateUpload(fenceOf(second))).resolves.toEqual(LOST);
     expect(readUploadRows(world.clinicId, jobId)).toEqual([]);
     const queued = insertJob(world);
-    const notRunning = { clinicId: world.clinicId, jobId: queued, attempt: 1, fence: 1n };
+    const notRunning = {
+      clinicId: world.clinicId,
+      jobId: queued,
+      attempt: 1,
+      fence: 1n,
+      leaseToken: randomUUID(),
+    };
     await expect(ledger.allocateUpload(notRunning)).resolves.toEqual(LOST);
     expect(readUploadRows(world.clinicId, queued)).toEqual([]);
+  });
+
+  it("refuses a wrong lease token on both insert and live reuse paths", async () => {
+    const world = seedWorld();
+    const jobId = insertJob(world);
+    const lease = await claim(world, jobId);
+    const wrongToken = { ...fenceOf(lease), leaseToken: randomUUID() };
+    await expect(ledger.allocateUpload(wrongToken)).resolves.toEqual(LOST);
+    expect(readUploadRows(world.clinicId, jobId)).toEqual([]);
+
+    const first = allocated(await ledger.allocateUpload(fenceOf(lease)));
+    expect(first.kind).toBe("applied");
+    const persisted = readUploadRows(world.clinicId, jobId);
+    await expect(ledger.allocateUpload(wrongToken)).resolves.toEqual(LOST);
+    expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
+    const liveReuse = await ledger.allocateUpload(fenceOf(lease));
+    expect(liveReuse.kind).toBe("own_success");
   });
 
   it("acknowledges a live allocation without returning a second PUT key", async () => {
@@ -114,6 +143,11 @@ describe("PDF upload allocation", () => {
     const second = allocated(await ledger.allocateUpload(fenceOf(lease)));
     expect(second).not.toHaveProperty("storageKey");
     expect(second).toEqual(expectedAllocation(persisted[0]!, "allocated"));
+    expectUploadRemainingMs(
+      second.uploadRemainingMs,
+      persisted[0]!,
+      secondsFromDbNow(persisted[0]!.upload_deadline_at) * 1000,
+    );
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
   });
 
@@ -176,6 +210,13 @@ describe("PDF upload allocation", () => {
           ? expectedAllocation(row, state as ReusablePdfUploadState)
           : LOST;
       expect(answer).toEqual(wanted);
+      if (answer.kind === "own_success") {
+        expectUploadRemainingMs(
+          answer.uploadRemainingMs,
+          row,
+          secondsFromDbNow(row.upload_deadline_at) * 1000,
+        );
+      }
       expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
     }
   });
@@ -251,6 +292,7 @@ describe("PDF upload allocation", () => {
     await expect(ledger.allocateUpload(foreign)).resolves.toEqual({ kind: "lost_lease" });
     await expect(ledger.markUploaded(foreign, uploadId)).resolves.toEqual({ kind: "lost_lease" });
     await expect(ledger.markUnknown(foreign, uploadId)).resolves.toEqual({ kind: "lost_lease" });
+    await expect(ledger.markUnsent(foreign, uploadId)).resolves.toEqual({ kind: "lost_lease" });
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted);
   });
 });

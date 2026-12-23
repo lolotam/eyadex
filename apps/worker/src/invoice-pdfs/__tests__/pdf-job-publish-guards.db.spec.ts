@@ -11,17 +11,11 @@ import {
   readJob,
   readUploadRows,
   seedUploadRow,
-  seedWorld,
   setLeaseWindow,
 } from "./pdf-job-fixtures.ts";
+import { publishJobOf, seedPublishWorld, sourcesOf } from "./pdf-publish-fixtures.ts";
 import { readArtifactRows } from "./pdf-job-artifact-fixtures.ts";
-import {
-  APPLIED,
-  LOST,
-  createUploadLedger,
-  fenceOf,
-  resetUploadWorld,
-} from "./pdf-job-upload-support.ts";
+import { APPLIED, LOST, createUploadLedger, resetUploadWorld } from "./pdf-job-upload-support.ts";
 
 const { ledger, store, claim, close } = createUploadLedger();
 
@@ -59,7 +53,7 @@ function fillAdmissionCap(pairs: readonly (readonly [string, string])[]): void {
 
 describe("PDF publication guards", () => {
   it("rechecks an expired lease after a blocking row lock", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
@@ -67,7 +61,9 @@ describe("PDF publication guards", () => {
     const hold = holdJobLock(world.clinicId, jobId, 3);
     await hold.ready;
     try {
-      await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(LOST);
+      await expect(
+        ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+      ).resolves.toEqual(LOST);
       expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
       expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("uploaded");
       expect(readJob(world.clinicId, jobId).status).toBe("running");
@@ -80,7 +76,7 @@ describe("PDF publication guards", () => {
   it.each(["allocated", "unknown"] as const)(
     "refuses an %s upload row that never reached uploaded",
     async (state) => {
-      const world = seedWorld();
+      const world = seedPublishWorld();
       const jobId = insertJob(world);
       const lease = await claim(world, jobId);
       const uploadId = seedUploadRow(world.clinicId, jobId, { state });
@@ -88,7 +84,9 @@ describe("PDF publication guards", () => {
         uploads: readUploadRows(world.clinicId, jobId),
         job: readJob(world.clinicId, jobId),
       };
-      await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(LOST);
+      await expect(
+        ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+      ).resolves.toEqual(LOST);
       expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
       expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
       expect(readJob(world.clinicId, jobId)).toEqual(persisted.job);
@@ -96,7 +94,7 @@ describe("PDF publication guards", () => {
   );
 
   it("refuses a plaintext length outside the domain bound and accepts the ceiling", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
@@ -106,7 +104,7 @@ describe("PDF publication guards", () => {
     };
     for (const plainLength of [0, PDF_ARTIFACT_MAX_PLAIN_BYTES + 1]) {
       await expect(
-        ledger.publish(fenceOf(lease), uploadId, { cipher, plainLength }),
+        ledger.publish(publishJobOf(lease), uploadId, { cipher, plainLength }, sourcesOf(world)),
       ).rejects.toBeInstanceOf(RangeError);
       expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
       expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
@@ -114,7 +112,9 @@ describe("PDF publication guards", () => {
     }
 
     const ceiling = { cipher, plainLength: PDF_ARTIFACT_MAX_PLAIN_BYTES };
-    await expect(ledger.publish(fenceOf(lease), uploadId, ceiling)).resolves.toEqual(APPLIED);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, ceiling, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
     expect(readArtifactRows(world.clinicId, jobId)[0]).toMatchObject({
       byte_length: String(PDF_ARTIFACT_MAX_PLAIN_BYTES),
       cipher_key_version: cipher.writeVersion,
@@ -122,8 +122,8 @@ describe("PDF publication guards", () => {
   });
 
   it("frees one global admission slot when a job is published", async () => {
-    const worlds = Array.from({ length: 5 }, () => seedWorld());
-    const extra = seedWorld();
+    const worlds = Array.from({ length: 5 }, () => seedPublishWorld());
+    const extra = seedPublishWorld();
     fillAdmissionCap(
       worlds.flatMap((world) => [
         [world.clinicId, world.invoiceId],
@@ -140,9 +140,9 @@ describe("PDF publication guards", () => {
     expect(result.kind).toBe("claimed");
     if (result.kind !== "claimed") throw new Error("expected a claimed PDF job");
     const uploadId = seedUploadRow(world.clinicId, result.job.jobId, { state: "uploaded" });
-    await expect(ledger.publish(fenceOf(result.job), uploadId, publication)).resolves.toEqual(
-      APPLIED,
-    );
+    await expect(
+      ledger.publish(publishJobOf(result.job), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
     expect(admitted()).toBe("99");
 
     insertJob(extra);

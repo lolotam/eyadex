@@ -8,9 +8,9 @@ import {
   readUploadRows,
   retryWaitJob,
   seedUploadRow,
-  seedWorld,
   setLeaseWindow,
 } from "./pdf-job-fixtures.ts";
+import { publishJobOf, seedPublishWorld, sourcesOf } from "./pdf-publish-fixtures.ts";
 import {
   readArtifactRows,
   readVisibleArtifacts,
@@ -40,12 +40,14 @@ afterAll(async () => {
 
 describe("PDF artifact publication", () => {
   it("publishes a live job with an uploaded attempt into one ready artifact", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
     const before = readUploadRows(world.clinicId, jobId)[0]!;
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(APPLIED);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
 
     const artifacts = readArtifactRows(world.clinicId, jobId);
     expect(artifacts).toHaveLength(1);
@@ -93,11 +95,13 @@ describe("PDF artifact publication", () => {
   });
 
   it("refuses a second publication and answers own_success for its own repeat", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(APPLIED);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
     const persisted = {
       artifacts: readArtifactRows(world.clinicId, jobId),
       uploads: readUploadRows(world.clinicId, jobId),
@@ -105,20 +109,26 @@ describe("PDF artifact publication", () => {
     };
     expect(persisted.artifacts).toHaveLength(1);
 
-    const stale = { ...fenceOf(lease), fence: lease.fence + 1n };
-    await expect(ledger.publish(stale, uploadId, publication)).resolves.toEqual(LOST);
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(OWN);
+    const stale = { ...publishJobOf(lease), fence: lease.fence + 1n };
+    await expect(ledger.publish(stale, uploadId, publication, sourcesOf(world))).resolves.toEqual(
+      LOST,
+    );
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(OWN);
     expect(readArtifactRows(world.clinicId, jobId)).toEqual(persisted.artifacts);
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
     expect(readJob(world.clinicId, jobId)).toEqual(persisted.job);
   });
 
   it("refuses a repeat that names another upload or carries another payload", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(APPLIED);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
     const persisted = {
       artifacts: readArtifactRows(world.clinicId, jobId),
       uploads: readUploadRows(world.clinicId, jobId),
@@ -126,12 +136,24 @@ describe("PDF artifact publication", () => {
     };
     const rotated = new FieldCipher(new Map([[4, randomBytes(32)]]), 4);
 
-    await expect(ledger.publish(fenceOf(lease), randomUUID(), publication)).resolves.toEqual(LOST);
     await expect(
-      ledger.publish(fenceOf(lease), uploadId, { cipher, plainLength: 8192 }),
+      ledger.publish(publishJobOf(lease), randomUUID(), publication, sourcesOf(world)),
     ).resolves.toEqual(LOST);
     await expect(
-      ledger.publish(fenceOf(lease), uploadId, { cipher: rotated, plainLength: 4096 }),
+      ledger.publish(
+        publishJobOf(lease),
+        uploadId,
+        { cipher, plainLength: 8192 },
+        sourcesOf(world),
+      ),
+    ).resolves.toEqual(LOST);
+    await expect(
+      ledger.publish(
+        publishJobOf(lease),
+        uploadId,
+        { cipher: rotated, plainLength: 4096 },
+        sourcesOf(world),
+      ),
     ).resolves.toEqual(LOST);
     expect(readArtifactRows(world.clinicId, jobId)).toEqual(persisted.artifacts);
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
@@ -139,7 +161,7 @@ describe("PDF artifact publication", () => {
   });
 
   it("refuses an upload whose attempt or fence differs from the job's", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const otherAttempt = seedUploadRow(world.clinicId, jobId, {
@@ -157,7 +179,9 @@ describe("PDF artifact publication", () => {
       job: readJob(world.clinicId, jobId),
     };
     for (const uploadId of [otherAttempt, otherFence]) {
-      await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(LOST);
+      await expect(
+        ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+      ).resolves.toEqual(LOST);
     }
     expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
@@ -165,7 +189,7 @@ describe("PDF artifact publication", () => {
   });
 
   it("refuses a publication after the lease expired and changes nothing", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
@@ -174,14 +198,16 @@ describe("PDF artifact publication", () => {
       uploads: readUploadRows(world.clinicId, jobId),
       job: readJob(world.clinicId, jobId),
     };
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(LOST);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(LOST);
     expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
     expect(readJob(world.clinicId, jobId)).toEqual(persisted.job);
   });
 
   it("answers lost_lease after the reread once another attempt took the job", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const first = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
@@ -193,14 +219,16 @@ describe("PDF artifact publication", () => {
       uploads: readUploadRows(world.clinicId, jobId),
       job: readJob(world.clinicId, jobId),
     };
-    await expect(ledger.publish(fenceOf(first), uploadId, publication)).resolves.toEqual(LOST);
+    await expect(
+      ledger.publish(publishJobOf(first), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(LOST);
     expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
     expect(readUploadRows(world.clinicId, jobId)).toEqual(persisted.uploads);
     expect(readJob(world.clinicId, jobId)).toEqual(persisted.job);
   });
 
   it("sees nothing and writes nothing across clinics, and each clinic reads only its own artifact", async () => {
-    const world = seedWorld();
+    const world = seedPublishWorld();
     const jobId = insertJob(world);
     const lease = await claim(world, jobId);
     const uploadId = seedUploadRow(world.clinicId, jobId, { state: "uploaded" });
@@ -208,12 +236,16 @@ describe("PDF artifact publication", () => {
     const otherUploadId = seedUploadRow(world.otherClinicId, otherJobId, { state: "uploaded" });
     const otherArtifactId = seedArtifactRow(world.otherClinicId, otherJobId, otherUploadId);
 
-    const foreign = { ...fenceOf(lease), clinicId: world.otherClinicId };
-    await expect(ledger.publish(foreign, uploadId, publication)).resolves.toEqual(LOST);
+    const foreign = { ...publishJobOf(lease), clinicId: world.otherClinicId };
+    await expect(ledger.publish(foreign, uploadId, publication, sourcesOf(world))).resolves.toEqual(
+      LOST,
+    );
     expect(readArtifactRows(world.clinicId, jobId)).toEqual([]);
     expect(readUploadRows(world.clinicId, jobId)[0]!.state).toBe("uploaded");
 
-    await expect(ledger.publish(fenceOf(lease), uploadId, publication)).resolves.toEqual(APPLIED);
+    await expect(
+      ledger.publish(publishJobOf(lease), uploadId, publication, sourcesOf(world)),
+    ).resolves.toEqual(APPLIED);
     const own = await readVisibleArtifacts(app, world.clinicId);
     expect(own.map((row) => row.job_id)).toEqual([jobId]);
     expect(own.map((row) => row.id)).toEqual(
