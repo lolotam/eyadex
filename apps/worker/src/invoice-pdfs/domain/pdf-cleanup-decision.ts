@@ -1,3 +1,4 @@
+import { PDF_UNPROVEN_RECHECK_MS } from "./pdf-cleanup-delays.ts";
 import type { PdfArtifactState, PdfUploadState } from "./pdf-publication.ts";
 
 const PDF_TERMINAL_JOB_STATUSES: ReadonlySet<string> = new Set([
@@ -86,7 +87,11 @@ export function pdfUploadCleanupDecision(facts: PdfUploadCleanupFacts): PdfUploa
       // The recheck writes only unstamped rows: a stamped one has no write the step could reach.
       if (facts.writerStopped) return { kind: "leave", reason: "inconsistent" };
       if (facts.liveAttempt) return { kind: "leave", reason: "live" };
-      return facts.deadlinePassed ? { kind: "unproven" } : { kind: "leave", reason: "waiting" };
+      // The recheck leaves the row `allocated` with a time ahead, and a visit of its job for a
+      // sibling would slide that forward and count the row again, so only a due row is sent to it.
+      return facts.due && facts.deadlinePassed
+        ? { kind: "unproven" }
+        : { kind: "leave", reason: "waiting" };
     case "unknown":
       if (facts.writerStopped) {
         // The database refuses this deletion: its guard keeps a ready artifact's upload.
@@ -167,6 +172,8 @@ export interface PdfMarkerUploadFacts {
   readonly cleanupDueAt: Date | null;
   /** مهلة الرفع؛ بتُستخدم للمحاولة `allocated` من غير موعد تنظيف. */
   readonly uploadDeadlineAt: Date;
+  /** الخطوة المقفولة بتسيب المحاولة دي `inconsistent` على الحقائق اللي التسوية بتقراها. */
+  readonly inconsistent: boolean;
 }
 
 /**
@@ -177,12 +184,16 @@ export interface PdfMarkerUploadFacts {
  * أو `now` لو مفيش. وقت فات (أقرب من `now`) بيرجع `now` نفسه، فالمهمة ما بتتدقَّقش على
  * موعد قديم كل زيارة.
  *
- * الدالة ما بتقرا ساعة ولا بيئة وما بتغيّر أي حاجة من اللي اتدّت لها؛ والقيمة اللي بترجعها
- * هي نفس النسخة اللي اتدّت لها (أو `now` نفسه)، فالمُحوّل يقدر يرجّع لنص القاعدة الأصلي.
+ * المحاولة `inconsistent` هي الاستثناء على «الساعة لو الوقت فات»: مفيش زيارة بتغيّر فيها
+ * حاجة، فبدل ما مهمتها تيجي كل مسح، وقتها `now` زائد `PDF_UNPROVEN_RECHECK_MS`.
+ *
+ * الدالة ما بتقرا ساعة ولا بيئة وما بتغيّر أي حاجة من اللي اتدّت لها؛ وبترجّع نفس نسخة
+ * `Date` اللي اتختارت، فالمُحوّل يقدر يرجّع لنص القاعدة الأصلي بالهوية دي.
  *
  * @param uploads حقائق محاولات المهمة
  * @param now عيّنة ساعة القاعدة تحت قفل المهمة
- * @returns أقرب وقت، أو `null` لو مفيش محاولة بتستاهل زيادة تانية
+ * @returns أقرب وقت: نفس النسخة اللي اتختارت من `uploads`، أو `now` نفسه، أو نسخة جديدة
+ *   للاستثناء؛ أو `null` لو مفيش محاولة بتستاهل زيادة تانية
  */
 export function pdfJobMarkerDueAt(
   uploads: readonly PdfMarkerUploadFacts[],
@@ -191,8 +202,9 @@ export function pdfJobMarkerDueAt(
   let earliest: Date | null = null;
   for (const upload of uploads) {
     if (upload.state === "deleted") continue;
-    const candidate =
-      upload.cleanupDueAt ?? (upload.state === "allocated" ? upload.uploadDeadlineAt : now);
+    const candidate = upload.inconsistent
+      ? new Date(now.getTime() + PDF_UNPROVEN_RECHECK_MS)
+      : (upload.cleanupDueAt ?? (upload.state === "allocated" ? upload.uploadDeadlineAt : now));
     if (earliest === null || candidate.getTime() < earliest.getTime()) earliest = candidate;
   }
   if (earliest === null) return null;
