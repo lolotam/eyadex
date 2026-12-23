@@ -46,11 +46,16 @@ export type PdfJobPlan =
     }
   | { readonly kind: "rethrow"; readonly error: unknown };
 
-/** التخصيص الوحيد اللي بيسمح برفع: اللي رجع `applied` بمفتاحه ومتبقي نافذته. */
+/**
+ * التخصيص الوحيد اللي بيسمح برفع: اللي رجع `applied` بمفتاحه ومتبقي نافذته، والنافذة دي بتعدّ
+ * من لحظة أخذ التخصيص على نفس الساعة الرتيبة اللي الشغل بيتقاس بيها.
+ */
 export interface AppliedPdfUpload {
   readonly uploadId: string;
   readonly storageKey: string;
   readonly uploadRemainingMs: number;
+  /** لحظة أخذ التخصيص بالساعة الرتيبة؛ النافذة بتعدّ من هنا مش من لحظة الرفع. */
+  readonly allocatedAtMs: number;
 }
 
 type PutState = "none" | "failed" | "acked";
@@ -154,6 +159,8 @@ export class PdfJobAttempt {
   /**
    * ينهي المحاولة بالترتيب الثابت: فصل إشارة المشرف، وقف النبض وتصريف نبضته، تصريف الملف،
    * دليل الرفع، ثم الكتابة النهائية. فشل التصريف أو الدليل علم تشغيلي بيحفظ القرار زي ما هو.
+   * ضياع التأجير اللي النبض شافه قبل الكتابة النهائية بيسقط قرار فشل أو إلغاء أو تقاعد لصالح
+   * `lease_lost` من غير كتابة على المهمة.
    */
   async finish(plan: PdfJobPlan): Promise<PdfJobResult> {
     this.#stopping.removeEventListener("abort", this.#onStop);
@@ -208,6 +215,14 @@ export class PdfJobAttempt {
   }
 
   async #writeTerminal(plan: PdfJobPlan): Promise<PdfJobResult> {
+    // The lease the heartbeat lost outranks what the body decided: the fence would refuse these writes
+    // anyway, so the attempt ends with no write on the job and is reported as the lost lease it is.
+    if (
+      this.heartbeat.outcome === "lost_lease" &&
+      (plan.kind === "fail" || plan.kind === "cancel" || plan.kind === "supersede")
+    ) {
+      return { outcome: "lease_lost", ...this.#flags };
+    }
     switch (plan.kind) {
       case "settled":
         return { outcome: plan.outcome, ...this.#flags };

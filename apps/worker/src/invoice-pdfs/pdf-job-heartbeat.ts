@@ -7,12 +7,16 @@ export type PdfHeartbeatOutcome = "lost_lease" | "db_error";
 
 /**
  * نبضات مسلسلة لمحاولة واحدة: نبضة واحدة في الطيران في أي لحظة، والتالية ما بتتجدول غير بعد
- * ما السابقة ترجع، فمفيش طابور نبضات بيتراكم وقت الانقطاع.
+ * ما السابقة ترجع، فمفيش طابور نبضات بيتراكم وقت الانقطاع. مؤقت واحد مسلّح في أي لحظة بالكثير:
+ * النبضة اللي بتبدأ من `check()` بياخد مكان الدورية، فالمؤقت المسلّح بيتشال وهي بتبدأ والنبضة
+ * الناجحة بتسلّح واحد بعد فاصل من رجوعها؛ فبعد نبضة بطلب، الدورية الجاية بتيجي بعد فاصل واحد مش
+ * في ميعاد البناء الأصلي.
  *
  * أول نبضة دورية بعد فاصل واحد من البناء. `lost_lease` أو خطأ بيوقفوا الجدولة وبيوقفوا شغل
  * المحاولة عبر `controller` برمز ثابت. `check()` بيشترك في النبضة الجارية أو بينفذ واحدة دلوقتي،
  * وبيستخدم قبل الشغل غير الرجعي. `stop()` بيمسح المؤقت وما بيرجعش غير بعد ما النبضة الجارية
- * تحسم، فالكتابة النهائية ما بتبداش وعليها نبضة في الطيران.
+ * تحسم، فالكتابة النهائية ما بتبداش وعليها نبضة في الطيران؛ وبعده لا المؤقت ولا `check()` بيبدأ
+ * نبضة.
  */
 export class PdfJobHeartbeat {
   readonly #store: Pick<PdfJobStore, "heartbeat">;
@@ -54,20 +58,24 @@ export class PdfJobHeartbeat {
   }
 
   /**
-   * فحص الحيوية: بيشترك في النبضة الجارية وإلا بينفذ واحدة دلوقتي، وبيرجع جوابها.
+   * فحص الحيوية: بيشترك في النبضة الجارية وإلا بينفذ واحدة دلوقتي، وبيرجع جوابها؛ النبضة اللي
+   * بتبدأ هنا بياخد مكان المؤقت الدوري المسلّح.
    *
    * @returns جواب المخزن؛ `lost_lease` لو التأجير ضاع
    * @throws PdfCauseError بـ `pdf_db_unavailable` لو النبضة رمت؛ نفس السبب اللي المحاولة اتوقفت بيه
+   * @throws PdfCauseError بـ `pdf_lease_aborted` بعد `stop()` لو مفيش سبب وقوف اتحدد
    */
   check(): Promise<PdfFenceAnswer> {
     if (this.#inFlight !== null) return this.#inFlight;
     if (this.#outcome === "lost_lease") return Promise.resolve({ kind: "lost_lease" });
     // After a stop no new beat touches the database: the answer repeats what already stopped the attempt.
     if (this.#outcome === "db_error") return Promise.reject(this.#failure);
+    // A plain stop set no failure to repeat, so the attempt's own fixed reason answers instead.
+    if (this.#stopped) return Promise.reject(new PdfCauseError("pdf_lease_aborted"));
     return this.#runBeat();
   }
 
-  /** يمسح المؤقت وينتظر النبضة الجارية تحسم؛ ما بيجدول حاجة بعدها. */
+  /** يمسح المؤقت وينتظر النبضة الجارية تحسم؛ بعده لا المؤقت ولا `check()` بيبدأ نبضة. */
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#clearTimer();
@@ -83,6 +91,9 @@ export class PdfJobHeartbeat {
     if (this.#stopped || this.#outcome !== null) return;
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      // `stop()` and `#fail()` clear the timer, yet a callback already due in this timers phase
+      // still runs: it must start nothing on a stopped heartbeat.
+      if (this.#stopped || this.#outcome !== null) return;
       void this.#runBeat();
     }, this.#intervalMs);
     this.#timer.unref();
@@ -95,6 +106,8 @@ export class PdfJobHeartbeat {
 
   #runBeat(): Promise<PdfFenceAnswer> {
     if (this.#inFlight !== null) return this.#inFlight;
+    // The beat that starts now takes the place of the periodic one, so one timer is armed at most.
+    this.#clearTimer();
     const beat = this.#beat();
     this.#inFlight = beat;
     const clear = () => {

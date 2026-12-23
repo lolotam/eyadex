@@ -141,6 +141,9 @@ async function runAttempt(
   // time opens no allocation, seals no spool, beats no liveness and writes no upload evidence.
   if (attempt.budget.workMs(now()) <= 0) throw new PdfCauseError("pdf_lease_aborted");
 
+  // Sampled before the call, the conservative start of the upload window on the same monotonic
+  // clock as the work left, so the allocation's own duration spends the window too.
+  const allocatedAtMs = now();
   const allocation = await deps.ledger.allocateUpload(attempt.fence);
   // Only `applied` grants a PUT; any other answer writes nothing to storage and records a store failure.
   if (allocation.kind !== "applied") {
@@ -150,6 +153,7 @@ async function runAttempt(
     uploadId: allocation.uploadId,
     storageKey: allocation.storageKey,
     uploadRemainingMs: allocation.uploadRemainingMs,
+    allocatedAtMs,
   };
   attempt.holdUpload(upload);
   if (upload.storageKey !== pdfStorageKey(job.clinicId, job.jobId, upload.uploadId)) {
@@ -195,8 +199,12 @@ async function sealAndPublish(
   if (liveness.kind === "lost_lease") return { kind: "lease_lost" };
   attempt.checkLive();
 
-  // The PUT ends when the earlier of the remaining work and the upload window passes.
-  const capMs = Math.min(attempt.budget.workMs(now()), upload.uploadRemainingMs);
+  // The PUT ends when the earlier of the remaining work and the upload window passes. The window has
+  // been running since the allocation, so sealing and the liveness beat spend it too; floored like
+  // the budget, because the timeout takes a whole number of milliseconds.
+  const atMs = now();
+  const windowLeftMs = Math.floor(upload.uploadRemainingMs - (atMs - upload.allocatedAtMs));
+  const capMs = Math.min(attempt.budget.workMs(atMs), windowLeftMs);
   if (capMs <= 0) throw new PdfCauseError("pdf_lease_aborted");
   await putWithin(attempt, deps.blobs, upload.storageKey, spool, capMs);
   await markUploadedBestEffort(attempt, deps.ledger, upload.uploadId);
@@ -220,8 +228,8 @@ async function sealAndPublish(
 /**
  * رفع واحد بإشارة خاصته، بتتوقف برمز ثابت لما الأصغر من الشغل المتبقي ونافذة الرفع يعدي، أو لما
  * المحاولة تقف. السقف إشارة مهلة مستقلة (`AbortSignal.timeout`) على ساعة المخزن الحقيقية بتتولّد
- * مع الطلب وتخلص معاه، فمفيش مؤقّت يتنظّف. المحاولة الواقفة سببها هو اللي بيرجع؛ غير كده خطأ
- * الرفع نفسه بيتصنّف بعده.
+ * مع الطلب وتخلص معاه، فمفيش مؤقّت يتنظّف. المحاولة الواقفة سببها هو اللي بيرجع، وسقف الرفع اللي
+ * عدّ سببه هو اللي بيرجع مهما كان اللي المخزن رمى؛ غير كده خطأ الرفع نفسه بيتصنّف بعده.
  */
 async function putWithin(
   attempt: PdfJobAttempt,
@@ -241,6 +249,8 @@ async function putWithin(
   } catch (error) {
     attempt.markPutFailed();
     if (attempt.stopped) throw attempt.signal.reason;
+    // The upload's own cap ended the PUT: its fixed reason is the answer whatever the store raised.
+    if (cap.aborted) throw put.signal.reason;
     throw error;
   } finally {
     cap.removeEventListener("abort", onStop);

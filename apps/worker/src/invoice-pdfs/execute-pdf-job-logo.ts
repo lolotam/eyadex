@@ -12,7 +12,9 @@ import { pdfLogoFile } from "./rendering/pdf-logo-file.ts";
  *
  * المهلة هي الأصغر من سقف الجلب والشغل المتبقي في لحظة النداء، فجلب بطيء يفشل المحاولة كمخزن
  * تعطّل من غير ما يوقف المصيّر؛ ولو المحاولة وقفت أو ما بقاش وقت، النداء بيرفض من غير جلب،
- * عشان ما يتجيبش نتيجة هتترمى. مفيش بديل لمستند من غير شعار: شعار مُهيَّأ ما اتقراش فشل.
+ * عشان ما يتجيبش نتيجة هتترمى. ولو المحاولة وقفت والجلب في الطيران، الحيوية بتتفحص تاني بعد ما
+ * الجلب يرجع، فمحاولة واقفة ما بيتكتبلها ملف شعار. مفيش بديل لمستند من غير شعار: شعار مُهيَّأ ما
+ * اتقراش فشل.
  *
  * @param attempt المحاولة (إشارتها وميزانيتها)
  * @param logos مصدر الشعار للقراءة فقط
@@ -37,6 +39,8 @@ export function preparePdfLogoFor(
     const timeoutMs = Math.min(logoGetMaxMs, attempt.budget.workMs(now()));
     if (timeoutMs <= 0) throw new PdfCauseError("pdf_lease_aborted");
     const bytes = await logos.get(clinicId, logoKey, attempt.signal, timeoutMs);
+    // The source may answer after a stop that arrived mid-fetch: a stopped attempt writes no file.
+    attempt.checkLive();
     if (!isPdfLogoBytes(bytes)) throw new PdfCauseError("pdf_invalid_model");
     return pdfLogoFile(bytes);
   };
