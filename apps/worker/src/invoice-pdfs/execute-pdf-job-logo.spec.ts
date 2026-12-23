@@ -139,4 +139,44 @@ describe("createPdfJobExecution logo handling (i)", () => {
     expect(h.calls).not.toContain("allocateUpload");
     expect(result).toMatchObject({ outcome: "failed", code: "lease_expired", recorded: true });
   });
+
+  it("writes no logo file when the attempt stops while logos.get is in flight (E2)", async () => {
+    await withIsolatedTmp(async (dir) => {
+      const job = makeJob();
+      const h = createExecutionHarness(job);
+      const stopping = new AbortController();
+      h.setInputs({
+        kind: "ready",
+        snapshot: makeSnapshot(job, `clinic/${job.clinicId}/logo/${randomUUID()}`),
+      });
+      let resolveFetch!: (bytes: Buffer) => void;
+      const fetchStarted = new Promise<void>((resolve) => {
+        h.setLogo(async () => {
+          resolve();
+          return new Promise<Buffer>((res) => {
+            resolveFetch = res;
+          });
+        });
+      });
+      let logoError: unknown;
+      h.setRender(async (_model, prepareLogo) => {
+        const logoPromise = prepareLogo?.();
+        await fetchStarted;
+        stopping.abort();
+        resolveFetch(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]));
+        try {
+          await logoPromise;
+        } catch (error) {
+          logoError = error;
+        }
+        return new Uint8Array(Buffer.from("%PDF-1.7"));
+      });
+
+      const result = await createPdfJobExecution(h.deps)(job, h.renderer, stopping.signal);
+      expect(logoError).toBeInstanceOf(PdfCauseError);
+      expect((logoError as PdfCauseError).pdfCause).toBe("pdf_lease_aborted");
+      expect(await readdir(dir)).toEqual([]);
+      expect(result).toMatchObject({ outcome: "failed", code: "lease_expired", recorded: true });
+    });
+  });
 });

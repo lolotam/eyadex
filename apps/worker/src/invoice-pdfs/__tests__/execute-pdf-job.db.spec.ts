@@ -23,6 +23,7 @@ import {
   readJob,
   readUploadRows,
   retryWaitJob,
+  secondsFromDbNow,
   urls,
 } from "./pdf-job-fixtures.ts";
 import { insertPublishJob, seedPublishWorld, setClinicStatus } from "./pdf-publish-fixtures.ts";
@@ -241,6 +242,19 @@ describe("createPdfJobExecution against real PostgreSQL (eyadex_app)", () => {
         results.push(await execute(job, r, new AbortController().signal));
       });
       if (attempt < 3) {
+        const expectedDelay = attempt === 1 ? 30 : 120;
+        const waiting = readJob(world.clinicId, jobId);
+        expect(waiting).toMatchObject({
+          status: "retry_wait",
+          error_code: "store_unavailable",
+          attempt,
+          retry_count: attempt,
+        });
+        expect(waiting.clinic_slot).not.toBeNull();
+        expect(waiting.next_attempt_at).not.toBeNull();
+        const delaySec = secondsFromDbNow(waiting.next_attempt_at!);
+        expect(delaySec).toBeGreaterThan(expectedDelay - 5);
+        expect(delaySec).toBeLessThan(expectedDelay + 5);
         retryWaitJob(world.clinicId, jobId, { attempt, retryCount: attempt, inSeconds: 0 });
       }
     }

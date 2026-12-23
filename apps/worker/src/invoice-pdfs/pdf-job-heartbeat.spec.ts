@@ -156,4 +156,48 @@ describe("PdfJobHeartbeat", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(store.heartbeat).toHaveBeenCalledTimes(1);
   });
+
+  it("clears the armed timer after check() so stop() leaks no second beat (A1)", async () => {
+    const store = { heartbeat: vi.fn(async (): Promise<PdfFenceAnswer> => ({ kind: "applied" })) };
+    const hb = new PdfJobHeartbeat(store, fence, new AbortController(), 1_000);
+    await hb.check();
+    await hb.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.heartbeat).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a single timer chain across multiple check() calls (A2)", async () => {
+    const store = { heartbeat: vi.fn(async (): Promise<PdfFenceAnswer> => ({ kind: "applied" })) };
+    const hb = new PdfJobHeartbeat(store, fence, new AbortController(), 1_000);
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await hb.check();
+      expect(store.heartbeat).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(store.heartbeat).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(store.heartbeat).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(500);
+      await hb.check();
+      expect(store.heartbeat).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(store.heartbeat).toHaveBeenCalledTimes(6);
+    } finally {
+      await hb.stop();
+    }
+  });
+
+  it("refuses check() after stop() without calling the store (A3)", async () => {
+    const store = { heartbeat: vi.fn(async (): Promise<PdfFenceAnswer> => ({ kind: "applied" })) };
+    const hb = new PdfJobHeartbeat(store, fence, new AbortController(), 1_000);
+    await hb.stop();
+    const failure = await hb.check().catch((error: unknown) => error);
+    expect(store.heartbeat).not.toHaveBeenCalled();
+    expect(failure).toBeInstanceOf(PdfCauseError);
+    expect((failure as PdfCauseError).pdfCause).toBe("pdf_lease_aborted");
+  });
 });

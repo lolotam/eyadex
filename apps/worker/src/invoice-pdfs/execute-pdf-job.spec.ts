@@ -255,15 +255,22 @@ describe("createPdfJobExecution", () => {
     }
   });
 
-  it("writes nothing to the job when heartbeat reports lost_lease during render", async () => {
+  it("writes nothing to the job when heartbeat reports lost_lease during render (D2)", async () => {
     const job = makeJob();
     const h = createExecutionHarness(job);
-    h.setHeartbeat(async () => ({ kind: "lost_lease" }));
+    let markLost!: () => void;
+    const lost = new Promise<void>((resolve) => {
+      markLost = resolve;
+    });
+    h.setHeartbeat(async () => {
+      markLost();
+      return { kind: "lost_lease" };
+    });
     h.setRender(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await lost;
       return new Uint8Array(Buffer.from("%PDF-1.7"));
     });
-    const result = await createPdfJobExecution({ ...h.deps, heartbeatMs: 5 })(
+    const result = await createPdfJobExecution({ ...h.deps, heartbeatMs: 1 })(
       job,
       h.renderer,
       new AbortController().signal,
