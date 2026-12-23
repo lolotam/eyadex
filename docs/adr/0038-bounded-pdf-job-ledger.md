@@ -2,7 +2,7 @@
 
 Status: accepted for the ledger design and staging validation. Production migration and activation remain on HOLD.
 Date: 2026-11-07
-Related: ADR-0022 (retention), ADR-0037 (renderer); migrations 0077-0078.
+Related: ADR-0022 (retention), ADR-0037 (renderer), ADR-0040 (artifact sealing); migrations 0077-0078.
 
 ## Context
 
@@ -255,6 +255,40 @@ only.
 updated_at + delay` (#199). The schedule expression is evaluated before the job-clock trigger
 stamps `updated_at`, so a genuine write can only be earlier. The upper bound, the other tier and a
 missing schedule are still rejected exactly.
+
+## P4b-3b: execution under one deadline
+
+Still unregistered: `createPdfJobExecution` composes operations that nothing imports outside tests.
+Every tenant read or write runs as `eyadex_app` through `withTenant`. No migration, worker
+registration, runtime configuration or deployment is included.
+
+**One renderer prefix owns its jobs.** `PgPdfJobStore` is constructed with the worker's trusted
+renderer revision. `claimNext` selects, and its expired-lease recovery recovers, only jobs whose render
+revision carries that prefix; a foreign row is skipped and is not counted against the twenty recovered.
+Recovery is a failure write, so leaving it unfiltered would let a worker fail the job of another
+deployment. A worker therefore never leases, fails or supersedes a job that another renderer deployment
+admitted, which completes the rule the publication refusal `renderer_mismatch` started. The cost is
+accepted and recorded: a job of a retired prefix keeps its slot until a worker of that prefix drains it.
+A prefix is retired only after its jobs are drained, and a live job of a missing prefix is an operator
+condition that no other worker may resolve. The filter is not indexed: a clinic holds at most ten live
+jobs, and this slice changes no schema.
+
+**The clock after the last write (#206).** `supersede`, and `recordFailure` when its outcome is
+terminal, compare the lease and the deadline captured on the locked job row with the database clock in
+a statement after the write. Only a terminal write can wait, for the capacity row. A lease that lapsed
+during that wait rolls the transaction back and answers `lost_lease`; the job stays `running` for
+expiry recovery.
+
+**Eligibility before printable data.** Before one printable column is read, one statement inside the
+tenant boundary reads the clinic's status, subscription and finance feature and applies the same pure
+rule publication applies, `pdfClinicEligible`. A clinic that is suspended, expired, without finance or
+not visible ends the job `cancelled` through the existing failure path. Publication checks the same
+facts again under the clinic lock, so a change between the two reads is still caught before anything is
+published.
+
+**Sealing.** An artifact is sealed for the place and with the key ring of ADR-0040.
+
+The rest of this section is written when the slice's code is verified.
 
 ## Release boundary (unchanged)
 
