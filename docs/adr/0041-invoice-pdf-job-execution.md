@@ -86,11 +86,97 @@ it touches a lease: the cutoff is the monotonic entry time plus the remaining du
 on the database clock, less a 500 ms arrival allowance, and it never moves. Neither a heartbeat nor the
 host clock creates time. Of what remains, 5 s are reserved for publication; work is the rest.
 
-### The execution (second pull request)
+### The execution
 
-The execution that composes these operations under one budget and one heartbeat, the logo fetch inside
-the renderer's callback, the evidence writes and the failure classification are the second pull request
-of this slice. This section is written there.
+**Sealing.** An artifact is sealed for the place and with the key ring of ADR-0040: `pdfSealRef(jobId, uploadId)`
+is the authenticated field reference, so an artifact of one clinic never opens as an artifact of another place.
+The plaintext length is validated before the allocation and again on what was sealed; the ledger records that
+length and the cipher key version, never the stored length. The sealed file is disposed in `finally` on every
+outcome, and a disposal that cannot be confirmed is reported, never hidden.
+
+**One budget, one heartbeat.** The attempt samples a monotonic clock as its first statement and derives one
+budget from the remaining duration the claim returned on the database clock: a cutoff fixed at entry plus that
+duration less a 500 ms arrival allowance, which never moves. Neither a heartbeat nor the host clock creates time.
+Of what remains, 5 s are reserved for publication; work is the rest. A render is admitted only with 38 s of
+work, the renderer's 30 s limit for preparation and execution together, its 2 s queue, confirmation, disposal and
+the reserve. The budget is rechecked before every external effect: before the allocation, and as the cap of
+every logo fetch and every upload. The upload window is measured from the allocation on the same clock, so
+the time spent sealing is taken out of it, and an upload that its own cap stops ends with the fixed cause,
+whatever error the store raises for it. One heartbeat serves the attempt: one serialized beat every 10 s, so
+an outage never queues beats, and a liveness beat before the upload. Exactly one timer is armed at any
+moment, because a beat that starts on demand takes the place of the periodic one. After `stop()` no beat
+starts, not from a timer and not from `check()`, and `stop()` returns only after the beat in flight has
+settled, so the store hears nothing more from that attempt; `check()` after a plain stop rejects
+with `pdf_lease_aborted`. A beat that answers `lost_lease`, or throws,
+aborts the attempt's work with a fixed cause, `pdf_lease_lost` or `pdf_db_unavailable`; the runner's shutdown
+signal aborts it with `pdf_lease_aborted`. A heartbeat can never extend the deadline, because the database caps
+it there. The render is awaited to completion on every path, an abort included, and its result is dropped when
+the attempt stopped meanwhile. After an acknowledged upload the publication is always attempted while the
+attempt is not stopping, because the database clock is authoritative there.
+
+**The order of an attempt.** The stopping check; eligibility; the render inputs; the model, where any builder
+exception is `invalid_model`; admission and the render; the length; the allocation; the seal; the liveness beat;
+one upload; the evidence; the publication; and in `finally` the end: stop the heartbeat and drain its beat,
+dispose the sealed file, write the upload evidence, and only then the single fenced write on the job. A
+`TypeError` or `RangeError` raised by the execution itself is rethrown after that cleanup with no fenced write:
+it is an invariant fault that must not be retried as a store failure.
+
+**The logo.** The print snapshot carries only a key. A null key touches no storage. A key must be exactly
+`clinic/<leased clinic>/logo/<uuid>` in canonical lowercase, or the attempt fails `invalid_model` before any
+request. The worker fetches it lazily, inside the callback the renderer calls once it has admitted the render,
+capped at the smaller of 10 s and the work left at that moment. A slow fetch is therefore a store failure that
+can never reach the renderer's own limit, so it does not retire the renderer. Once the attempt is stopping the
+callback refuses without a fetch, and it refuses again between the fetch and the file, so a stopped attempt
+writes no logo file. Only PNG or JPEG bytes up to 1 MiB are accepted, on the signature, and are
+written to a private directory (0700) as one file (0600) that the shared runtime owns and disposes exactly
+once. A configured logo that cannot be read fails the attempt; there is no logo-less fallback. The shared
+runtime refuses a logo whose root is not absolute or whose name is not a single segment (#195). `S3PdfLogos` is
+a separate read-only adapter: `GET` is the only verb it sends, and a bucket it names missing is a
+misconfiguration, as in the PDF store.
+
+**Evidence before the terminal write.** An acknowledged upload permits `markUploaded`. An attempt that holds an
+`applied` allocation and stops before its upload tries `markUnsent`, whatever the stop reason. An upload that was
+called and failed or was aborted permits `markUnknown` only. `uploadLeftUnresolved` is true after any failed or
+aborted upload, and when the evidence write answered `lost_lease` or threw; only a publication that applied
+clears it, because the row is then provably `published`. An allocation other than `applied` writes nothing to
+storage and records `store_unavailable`. `own_success` cannot grant an upload. `lost_lease` may mean an upload
+window that closed under a job that is still ours, which the fenced failure write moves to its retry, or a job
+that is no longer ours, which the same write answers `lost_lease` so that nothing is recorded. The execution
+never retries a key, never publishes from `exists`, and never deletes on this path.
+
+**Classification.** An error raised by the renderer is classified inside the execution through `pdfRenderFailure`
+before `pdfFailureFromError`, so it never depends on the adapter: `pdf_invalid_model` is `invalid_model`,
+`pdf_size_limit` is `size_limit`, `pdf_lease_aborted` and `pdf_lease_lost` are `lease_expired`,
+`pdf_db_unavailable` is `db_unavailable`, and anything else is `store_unavailable` with its log code, among
+them `pdf_render_failed`, `pdf_renderer_unavailable`, `pdf_store_rejected`, `pdf_store_misconfigured` and
+`pdf_failure_unmapped`. A lease the heartbeat has already lost ends the attempt with no write on the job,
+whatever the plan was: a failure, a cancellation and a supersession are then answered `lease_lost` without
+their fenced write, because the job is no longer this attempt's. Only the publication's own answer stands,
+and an invariant fault still rethrows after the cleanup.
+
+**Database failures.** `pdfDbFailure` sits on the adapter boundary of the four PostgreSQL adapters, around the
+whole call and therefore around the reread too: a `PdfCauseError`, `TypeError` or `RangeError` passes as it is,
+and anything else leaves as `pdf_db_unavailable` with the original error as `cause`, so a log line never
+carries connection details.
+
+**The store.** `S3PdfBlobs` builds its client with one attempt, so the SDK never resubmits an upload. The
+caller's signal is the only deadline of an upload and the adapter keeps no fallback; an aborted caller gets its
+own reason back, never a classification. `NoSuchBucket` is a misconfiguration on every operation, recognised by
+the error code the SDK parsed from the response body and never by the 404 status alone. A `HEAD` answer carries
+no body and can never name it, so `exists` confirms the bucket with one `GetBucketVersioning` on the same
+bucket, under the same signal and a 30 s cap, before it answers `false`: a bucket the store names missing is a
+misconfiguration, a bare 404 keeps the reading of an absent object, and any other failure of that check is thrown
+and classified. The cost is one control request per absent object. An upload settles only after its ciphertext
+stream has closed, so the caller disposes the sealed file after the bytes are done.
+
+**The result.** `PdfJobResult` carries codes only: the outcome, and for a failure its code, its log code and
+whether the fenced write applied, with `spoolLeftBehind` and `uploadLeftUnresolved` on every variant. No
+identifier, key or error text is in it, and the execution logs nothing; reading `retired` and logging the result
+belong to the supervisor of P4b-3d.
+
+The composition root that constructs these adapters, the poller, the sweeper and the startup `verifyBucket` call
+are P4b-3d. A real bilingual render with a maximum logo was not run on the machine that wrote this slice,
+which has no Typst toolchain; it stays a staging gate.
 
 ## Consequences
 
@@ -104,3 +190,11 @@ of this slice. This section is written there.
 - `exists` costs one control request per absent object, and a missing bucket fails closed as
   `pdf_store_misconfigured` instead of reading as an absent object.
 - The caller's signal is the only deadline of an upload, so every caller passes one.
+- One heartbeat timer: a liveness beat postpones the next periodic beat by one interval, and after
+  `stop()` the attempt shares the job's row with no beat of its own.
+- A lease the heartbeat reports lost outranks what the attempt decided. Its last failure, cancellation
+  or supersession is neither written nor reported, so a supervisor reads `lease_lost` and never a
+  recorded failure for a job that stopped being this attempt's.
+- The upload window starts at the allocation, so a slow seal shortens the upload.
+- A real render with a maximum logo and a live store were not exercised on the machine that wrote
+  this slice; they stay staging gates.
