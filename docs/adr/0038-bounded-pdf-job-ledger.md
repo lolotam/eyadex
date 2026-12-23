@@ -223,13 +223,15 @@ supersedes a job that another renderer deployment admitted. By the owner's decis
 `error_code='cancelled'` through the existing failure path, which releases slot and capacity
 without a migration.
 
-An error raised after the publication transaction's body completed is followed by the same fresh
-reread: `own_success` only when this exact publication is visible, meaning the whole lease
-identity including the immutable invoice id, invoice version and render revision, otherwise the
-original error is rethrown. Only such an error can hide a committed publication, because the
-wrapper commits only after the body resolves. An error raised inside or before the body is
-rethrown at once, without a second transaction: during an outage that attempt would wait for a
-connection a second time, past the publication reserve. The reread is not limited to
+Every miss rolls the whole transaction back and is answered from a fresh reread in a new tenant
+transaction: a step that returns no row, an unowned job, a lapsed lease or a refusal. `own_success`
+is answered only when this exact publication is visible, meaning the whole lease identity including
+the immutable invoice id, invoice version and render revision. An error raised after the publication
+transaction's body completed is followed by the same fresh reread, and otherwise the original error
+is rethrown, because only such an error can hide a committed publication: the wrapper commits only
+after the body resolves. Any other error, raised inside or before the body, is rethrown at once,
+without a second transaction: during an outage that attempt would wait for a connection a second
+time, past the publication reserve. The reread is not limited to
 `DatabaseError`. A lost `COMMIT` acknowledgement arrives from the driver as a plain error
 (`CONNECTION_CLOSED`), because `withTenant` converts only server-reported failures. An exception
 never answers `lost_lease`, a refusal or a failure, and never downgrades a committed publication.
