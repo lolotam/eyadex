@@ -64,6 +64,7 @@ describe("PgPdfProbeStore (A9)", () => {
       state: "unknown",
       writerStopped: false,
       cleanupDueAt: "2027-01-01T00:00:00.000Z",
+      deadlineInSeconds: 600,
       createdAt: oldestIso,
     });
     const runJob = seedNonTerminalJob(world.clinicId, world.invoiceId, "running", {
@@ -75,6 +76,7 @@ describe("PgPdfProbeStore (A9)", () => {
       fence: 1,
       state: "allocated",
       writerStopped: false,
+      cleanupDueAt: "2027-01-01T00:00:00.000Z",
       deadlineInSeconds: -10,
       createdAt: newerIso,
     });

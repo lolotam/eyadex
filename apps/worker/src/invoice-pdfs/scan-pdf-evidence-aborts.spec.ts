@@ -95,4 +95,22 @@ describe("createPdfEvidenceScan abort checks after listing and restore", () => {
     );
     expect(base.cleanup.jobUploads).not.toHaveBeenCalled();
   });
+
+  it("rejects after restoreMarker aborts and returns gone", async () => {
+    const clinicId = randomUUID();
+    const jobId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const base = makeBase(clinicId, jobId, randomUUID());
+    vi.mocked(base.scans.markerlessJobs).mockImplementationOnce(async () => [jobId]);
+    vi.mocked(base.scans.restoreMarker).mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return "gone";
+    });
+
+    await expect(createPdfEvidenceScan(base).scan(clinicId, controller.signal)).rejects.toBe(
+      reason,
+    );
+    expect(base.cleanup.jobUploads).not.toHaveBeenCalled();
+  });
 });

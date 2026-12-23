@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { PdfCauseError, pdfStorageKey } from "./domain/pdf-artifact.ts";
 import type { PdfBlobStore } from "./ports/pdf-blob-store.ts";
 import type { PdfCleanupStore } from "./ports/pdf-cleanup-store.ts";
-import { visitPdfJob, visitPdfUpload, type PdfVisitCounts } from "./visit-pdf-job.ts";
+import {
+  reconcilePdfUpload,
+  visitPdfJob,
+  visitPdfUpload,
+  type PdfVisitCounts,
+} from "./visit-pdf-job.ts";
 
 const DELAYS = { recheckMs: 60_000, reconcileMs: 60_000 };
 
@@ -66,6 +71,41 @@ describe("visitPdfJob and visitPdfUpload abort checks and signal forwarding", ()
     expect(counts.jobsVisited).toBe(0);
     expect(deps.cleanup.jobUploads).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { label: "mismatched", mismatch: true },
+    { label: "matching", mismatch: false },
+  ])(
+    "reconcilePdfUpload rejects immediately on an already aborted signal with a $label storageKey without counting or calling stores",
+    async ({ mismatch }) => {
+      const clinicId = randomUUID();
+      const jobId = randomUUID();
+      const uploadId = randomUUID();
+      const reason = new PdfCauseError("pdf_lease_aborted");
+      const controller = new AbortController();
+      controller.abort(reason);
+      const deps = makeDeps(clinicId, jobId, uploadId);
+      const storageKey = mismatch ? pdfStorageKey(clinicId, randomUUID(), uploadId) : deps.key;
+      const counts = zeroCounts();
+
+      await expect(
+        reconcilePdfUpload(
+          deps,
+          clinicId,
+          uploadId,
+          { kind: "deleting", jobId, storageKey, began: true },
+          DELAYS.reconcileMs,
+          counts,
+          controller.signal,
+        ),
+      ).rejects.toBe(reason);
+      expect(counts).toEqual(zeroCounts());
+      expect(deps.blobs.delete).not.toHaveBeenCalled();
+      expect(deps.blobs.exists).not.toHaveBeenCalled();
+      expect(deps.cleanup.finishDeletion).not.toHaveBeenCalled();
+      expect(deps.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
+    },
+  );
 
   it("visitPdfUpload rejects immediately on an already aborted signal without calling advanceUpload", async () => {
     const clinicId = randomUUID();

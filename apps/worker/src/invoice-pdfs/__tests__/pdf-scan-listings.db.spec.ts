@@ -183,4 +183,39 @@ describe("PgPdfScanStore upload listings (A9)", () => {
       expect(await scans.orphanUploads(world.clinicId, PDF_SWEEP_PAGE)).toEqual([uploadId]);
     }
   });
+
+  // The contract names both attempt and fence in the shared live-attempt fragment read in seven places,
+  // so both equalities are pinned even though no application writer produces a partial match today.
+  it.each([
+    {
+      label: "attempt matches but fence differs",
+      jobAttempt: 2,
+      jobFence: 3,
+      rowAttempt: 2,
+      rowFence: 2,
+    },
+    {
+      label: "fence matches but attempt differs",
+      jobAttempt: 2,
+      jobFence: 2,
+      rowAttempt: 1,
+      rowFence: 2,
+    },
+  ])(
+    "lists a stamped uploaded row when $label on a running job",
+    async ({ jobAttempt, jobFence, rowAttempt, rowFence }) => {
+      const world = seedWorld();
+      const jobId = seedNonTerminalJob(world.clinicId, world.invoiceId, "running", {
+        attempt: jobAttempt,
+        fence: jobFence,
+      });
+      const uploadId = seedUploadAndArtifact(world.clinicId, jobId, {
+        attempt: rowAttempt,
+        fence: rowFence,
+        state: "uploaded",
+        writerStopped: true,
+      });
+      expect(await scans.orphanUploads(world.clinicId, PDF_SWEEP_PAGE)).toEqual([uploadId]);
+    },
+  );
 });
