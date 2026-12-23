@@ -131,12 +131,13 @@ describe("createPdfEvidenceScan failures and aborts", () => {
   it.each([new TypeError("bad type"), new RangeError("bad range")])(
     "rethrows %s from a store call without rescheduling",
     async (err) => {
-      const base = makeBase(randomUUID(), randomUUID(), randomUUID());
+      const clinicId = randomUUID();
+      const base = makeBase(clinicId, randomUUID(), randomUUID());
       vi.mocked(base.blobs.delete).mockImplementationOnce(async () => {
         throw err;
       });
       await expect(
-        createPdfEvidenceScan(base).scan(randomUUID(), new AbortController().signal),
+        createPdfEvidenceScan(base).scan(clinicId, new AbortController().signal),
       ).rejects.toBe(err);
       expect(base.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
     },
@@ -235,21 +236,23 @@ describe("createPdfEvidenceScan failures and aborts", () => {
     expect(b2.cleanup.advanceUpload).toHaveBeenCalledTimes(1);
 
     const c3 = new AbortController();
-    const b3 = makeBase(randomUUID(), randomUUID(), randomUUID());
+    const clinic3 = randomUUID();
+    const b3 = makeBase(clinic3, randomUUID(), randomUUID());
     vi.mocked(b3.blobs.delete).mockImplementationOnce(async () => {
       c3.abort(reason);
     });
-    await expect(createPdfEvidenceScan(b3).scan(randomUUID(), c3.signal)).rejects.toBe(reason);
+    await expect(createPdfEvidenceScan(b3).scan(clinic3, c3.signal)).rejects.toBe(reason);
     expect(b3.blobs.exists).not.toHaveBeenCalled();
     expect(b3.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
 
     const c4 = new AbortController();
-    const b4 = makeBase(randomUUID(), randomUUID(), randomUUID());
+    const clinic4 = randomUUID();
+    const b4 = makeBase(clinic4, randomUUID(), randomUUID());
     vi.mocked(b4.blobs.delete).mockImplementationOnce(async () => {
       c4.abort(reason);
       throw new PdfCauseError("pdf_store_unavailable");
     });
-    await expect(createPdfEvidenceScan(b4).scan(randomUUID(), c4.signal)).rejects.toBe(reason);
+    await expect(createPdfEvidenceScan(b4).scan(clinic4, c4.signal)).rejects.toBe(reason);
     expect(b4.cleanup.rescheduleDeletion).not.toHaveBeenCalled();
   });
 });
