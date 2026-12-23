@@ -67,6 +67,17 @@ step can only leave as inconsistent is looked at once per recheck time instead, 
 marker is written only when it differs, so a settled job does not have its retention clock refreshed, and a
 job with unproven or inconsistent evidence cannot crowd newer work out of a page.
 
+**A second visitor reaches what no marker leads to.** The job pass reaches an upload row only through a
+terminal job with a due marker. The attempts of a job that is not terminal, an interrupted deletion
+included, and a terminal job that lost its marker while it still owns evidence are reached by the scan,
+through the same locked step, protocol and settlement. Each listing of the scan names only the rows the
+rule acts on in the state it lists, so a row leaves its listing after one visit and a page of rows no visit
+can move cannot hold newer work back; the shapes the rule leaves are counted, not listed. Because the
+settlement answers `gone` for a job without a marker, the scan first restores a due marker on such a job
+with one conditional write, then takes the job pass. A store failure ends a scan as it ends a sweep. The
+probes are read-only counts for the supervisor: the unproven rows of a clinic and the age of the oldest, a
+`ready` job without a `ready` artifact, and the upload shapes the rule leaves as inconsistent.
+
 **One store failure ends the store work of a visit.** A failing control call can hold a request for 30 s.
 After one, the sweep reschedules that row and returns a report of counts.
 
@@ -87,7 +98,9 @@ returns no count, grants no table access, and leaves the other retention tasks a
   because a miss on `HEAD` is confirmed against the bucket. A resumed deletion repeats them.
 - `deleted` is terminal, so an object that reappears behind a `deleted` row would stay. Proven rows cannot
   produce one: their writer has stopped. The unproven rows that could are never deleted.
-- An inconsistent link, a `ready` job without a `ready` artifact, or a key that does not match its ids is
-  counted and left alone; nothing here repairs the ledger by hand.
+- An inconsistent link and a `ready` job without a `ready` artifact are counted and left alone, and a key
+  that differs from the recomputed one sends nothing to the store. The ledger is repaired in one place
+  only: a terminal job that lost its marker while it still owns evidence gets a due marker again, so the
+  ordinary path reaches it.
 - The clinic finder, the cursors, the time budget, the interval, the logging of the counts and the
   scheduling of the purge are P4b-3d.

@@ -1,10 +1,9 @@
 import type { PdfCleanupLeaveReason } from "../domain/pdf-cleanup-decision.ts";
+import type { PdfCleanupDelays } from "../domain/pdf-cleanup-delays.ts";
 
-/** زمنان التنظيف بالمللي ثانية: إعادة فحص الصف غير المثبت، وتسوية صف `deleting`. */
-export interface PdfCleanupDelays {
-  readonly recheckMs: number;
-  readonly reconcileMs: number;
-}
+// معرَّف جنب الدالة اللي بتحاسب صحته، فثوابت الزمن والنوع وقاعدته في وحدة نطاق واحدة؛ واللي
+// بيستوردوه من وسط التنظيف لسه بيقرأوه من البورت ده.
+export type { PdfCleanupDelays };
 
 /**
  * إجابة الخطوة المقفولة لمحاولة رفع واحدة. `deleting` بتحمل هوية المهمة ومفتاح التخزين

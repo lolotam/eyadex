@@ -12,6 +12,7 @@ import {
   lockPdfUpload,
   readPdfUploadJobId,
 } from "./pg-pdf-cleanup-locks.ts";
+import { pdfLiveAttemptSql } from "./pg-pdf-live-attempt.ts";
 
 /**
  * حقائق صف المحاولة كما تُقرأ بعد الأقفال. المحاولة الحية (`live_attempt`) بتتحسب في SQL
@@ -68,7 +69,7 @@ export async function advancePdfUpload(
     await lockPdfArtifactOfUpload(tx, clinicId, jobId, uploadId);
     const [row] = await tx.execute<UploadFactRow>(sql`SELECT u.job_id::text AS job_id,
         u.storage_key, u.state, (u.writer_stopped_at IS NOT NULL) AS stamped, j.status AS job_status,
-        (j.status='running' AND j.attempt=u.attempt AND j.fence=u.fence) AS live_attempt,
+        ${pdfLiveAttemptSql} AS live_attempt,
         a.id::text AS artifact_id, a.state AS artifact,
         (u.cleanup_due_at IS NULL OR u.cleanup_due_at<=clock_timestamp()) AS due,
         (u.upload_deadline_at<=clock_timestamp()) AS deadline_passed
