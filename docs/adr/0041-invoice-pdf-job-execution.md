@@ -137,12 +137,12 @@ it names missing is a misconfiguration, as in the PDF store.
 **Evidence before the terminal write.** An acknowledged upload permits `markUploaded`. An attempt that holds an
 `applied` allocation and stops before its upload tries `markUnsent`, whatever the stop reason. An upload that was
 called and failed or was aborted permits `markUnknown` only. `uploadLeftUnresolved` is true after any failed or
-aborted upload, and when the evidence write answered `lost_lease` or threw; only a publication that applied
-clears it, because the row is then provably `published`. An allocation other than `applied` writes nothing to
-storage and records `store_unavailable`. `own_success` cannot grant an upload. `lost_lease` may mean an upload
-window that closed under a job that is still ours, which the fenced failure write moves to its retry, or a job
-that is no longer ours, which the same write answers `lost_lease` so that nothing is recorded. The execution
-never retries a key, never publishes from `exists`, and never deletes on this path.
+aborted upload, and when the evidence write answered `lost_lease` or threw; only a publication of this attempt
+that applied clears it, answered `applied` or `own_success`, because the row is then provably `published`. An
+allocation other than `applied` writes nothing to storage and records `store_unavailable`. `own_success` cannot
+grant an upload. `lost_lease` may mean an upload window that closed under a job that is still ours, which the fenced
+failure write moves to its retry, or a job that is no longer ours, which the same write answers `lost_lease` so that
+nothing is recorded. The execution never retries a key, never publishes from `exists`, never deletes on this path.
 
 **Classification.** An error raised by the renderer is classified inside the execution through `pdfRenderFailure`
 before `pdfFailureFromError`, so it never depends on the adapter: `pdf_invalid_model` is `invalid_model`,
