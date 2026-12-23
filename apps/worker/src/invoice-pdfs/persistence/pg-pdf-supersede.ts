@@ -1,7 +1,7 @@
 import { sql, type Database } from "@eyadex/db";
 
 import type { PdfFenceAnswer, PdfJobFence } from "../ports/pdf-job-store.ts";
-import { PdfFenceMiss, lockLiveRow } from "./pg-pdf-fence.ts";
+import { assertLeaseCurrent, PdfFenceMiss, lockLiveRow } from "./pg-pdf-fence.ts";
 
 /**
  * يُقاعد مهمة PDF حيّة يملكها النداء: `running → superseded` بسياج زائد واحد.
@@ -9,6 +9,10 @@ import { PdfFenceMiss, lockLiveRow } from "./pg-pdf-fence.ts";
  * معاملة عيادة واحدة: قفل صف المهمة والسياج الكامل الحي (`lockLiveRow`)، ثم كتابة بتكرر نفس
  * الشروط. `attempt` و`retry_count` ما بيتغيروش، وأي جدول تاني ما بيتلمش. صفر صفوف بيرجّع
  * المعاملة، والرد بيتبني من إعادة قراءة في معاملة جديدة.
+ *
+ * الكتابة بتفضّي خانة العيادة وبتستنّى على صف السعة العالمي؛ التأجير والمهلة الملتقطان تحت
+ * القفل بيتقارنوا بالساعة بعدها (`assertLeaseCurrent`، #206). تأجير فات في الانتظار بيرجّع
+ * المعاملة كلها، فالمهمة تفضل `running` لاستعادة انتهاء التأجير، والرد `lost_lease`.
  *
  * @param db قاعدة البيانات
  * @param fence سياج المحاولة الكامل
@@ -18,7 +22,7 @@ import { PdfFenceMiss, lockLiveRow } from "./pg-pdf-fence.ts";
 export async function supersedePdfJob(db: Database, fence: PdfJobFence): Promise<PdfFenceAnswer> {
   try {
     return await db.withTenant(fence.clinicId, async (tx) => {
-      await lockLiveRow(tx, fence);
+      const current = await lockLiveRow(tx, fence);
       const updated = await tx.execute<{ id: string }>(sql`UPDATE invoice_pdf_jobs
         SET status='superseded',error_code='superseded',fence=fence+1,lease_token=NULL,
           lease_until=NULL,deadline_at=NULL,next_attempt_at=NULL,clinic_slot=NULL,ready_until=NULL,
@@ -29,6 +33,7 @@ export async function supersedePdfJob(db: Database, fence: PdfJobFence): Promise
           AND lease_until>clock_timestamp() AND deadline_at>clock_timestamp()
         RETURNING id`);
       if (updated.length !== 1) throw new PdfFenceMiss();
+      await assertLeaseCurrent(tx, current);
       return { kind: "applied" };
     });
   } catch (error) {

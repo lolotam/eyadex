@@ -1,3 +1,4 @@
+import { pdfClinicEligible, type PdfClinicEligibility } from "./pdf-clinic-eligibility.ts";
 import { pdfRenderRevisionMatches, pdfRendererPrefix } from "./pdf-render-revision.ts";
 
 /** أسباب رفض النشر الثلاثة؛ ترتيبهم هو الترتيب اللي القرار بيتحسب بيه. */
@@ -6,11 +7,11 @@ export type PdfPublishRefusal = "ineligible" | "renderer_mismatch" | "stale";
 /** قرار النشر: ينشر، أو يرفض بسبب واحد ومن غير أي كتابة. */
 export type PdfPublishDecision = "publish" | PdfPublishRefusal;
 
-/** حقائق العيادة المقروءة تحت قفلها: الحالة، الاشتراك الساري، وحدة المالية، ومراجعة العرض. */
-export interface PdfPublishClinicFacts {
-  readonly status: string;
-  readonly subscriptionActive: boolean;
-  readonly financeEnabled: boolean;
+/**
+ * حقائق العيادة المقروءة تحت قفلها: الحالة، الاشتراك الساري، وحدة المالية، ومراجعة العرض.
+ * الأهلية (`pdfClinicEligible`) هي نفسها اللي بيتقرر بيها قبل قراءة أي بيانات قابلة للطباعة.
+ */
+export interface PdfPublishClinicFacts extends PdfClinicEligibility {
   readonly revision: string;
 }
 
@@ -52,9 +53,7 @@ export interface PdfPublishFacts {
  */
 export function pdfPublishDecision(facts: PdfPublishFacts): PdfPublishDecision {
   const { clinic } = facts;
-  if (clinic.status === "suspended" || !clinic.subscriptionActive || !clinic.financeEnabled) {
-    return "ineligible";
-  }
+  if (!pdfClinicEligible(clinic)) return "ineligible";
   if (!fromTrustedRenderer(facts.job.renderRevision, facts.rendererRevision)) {
     return "renderer_mismatch";
   }
