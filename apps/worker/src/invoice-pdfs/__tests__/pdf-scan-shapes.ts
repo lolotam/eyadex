@@ -46,4 +46,16 @@ export const SCAN_SHAPE_CASES: readonly ScanShapeCase[] = [
   s("unstamped unknown due", "unknown", false, false, null, true, true),
   s("unstamped unknown not due", "unknown", false, false, null, false, true),
   s("unstamped unknown live", "unknown", false, true, null, true, true),
+  s("stamped unknown live", "unknown", true, true, null, false, true),
+  s("stamped unknown before deadline", "unknown", true, false, null, false, false),
+  s(
+    "published expired artifact before deadline",
+    "published",
+    true,
+    false,
+    "expired",
+    false,
+    false,
+  ),
+  s("deleting due before deadline", "deleting", true, false, null, true, false),
 ];

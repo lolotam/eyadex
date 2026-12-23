@@ -211,4 +211,57 @@ describe("PgPdfScanStore markerlessJobs and restoreMarker (A9)", () => {
     });
     expect(readFullJob(world.clinicId, jobId).cleanup_due_at).toBeNull();
   });
+
+  it("restoreMarker answers restored for every terminal job status", async () => {
+    const statuses: readonly TerminalStatus[] = ["failed", "cancelled", "superseded", "expired"];
+    for (const status of statuses) {
+      const world = seedWorld();
+      const jobId = seedTerminalJobWithId(world.clinicId, world.invoiceId, randomUUID(), status, {
+        cleanupDueAt: null,
+      });
+      seedCleanupUpload(world.clinicId, jobId, {
+        state: "unknown",
+        writerStopped: false,
+      });
+      expect(await scans.restoreMarker(world.clinicId, jobId)).toBe("restored");
+      expect(readFullJob(world.clinicId, jobId).cleanup_due_at).not.toBeNull();
+    }
+  });
+
+  it("markerlessJobs never lists another clinic's markerless terminal job", async () => {
+    const world = seedWorld();
+    const foreignJob = seedTerminalJobWithId(
+      world.otherClinicId,
+      world.otherInvoiceId,
+      randomUUID(),
+      "failed",
+      { cleanupDueAt: null },
+    );
+    seedCleanupUpload(world.otherClinicId, foreignJob, {
+      state: "unknown",
+      writerStopped: false,
+    });
+    const before = readFullJob(world.otherClinicId, foreignJob);
+
+    expect(await scans.markerlessJobs(world.clinicId, PDF_SWEEP_PAGE)).toEqual([]);
+    expect(readFullJob(world.otherClinicId, foreignJob)).toEqual(before);
+  });
+
+  it("two concurrent restoreMarker calls on one markerless job yield one restored and one gone", async () => {
+    const world = seedWorld();
+    const jobId = seedTerminalJobWithId(world.clinicId, world.invoiceId, randomUUID(), "failed", {
+      cleanupDueAt: null,
+    });
+    seedCleanupUpload(world.clinicId, jobId, {
+      state: "unknown",
+      writerStopped: false,
+    });
+
+    const results = await Promise.all([
+      scans.restoreMarker(world.clinicId, jobId),
+      scans.restoreMarker(world.clinicId, jobId),
+    ]);
+    expect(results.sort()).toEqual(["gone", "restored"]);
+    expect(readFullJob(world.clinicId, jobId).cleanup_due_at).not.toBeNull();
+  });
 });

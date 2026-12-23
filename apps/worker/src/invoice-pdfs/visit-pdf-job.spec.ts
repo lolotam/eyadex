@@ -50,6 +50,23 @@ function makeDeps(clinicId: string, jobId: string, uploadId: string) {
 }
 
 describe("visitPdfJob and visitPdfUpload abort checks and signal forwarding", () => {
+  it("visitPdfJob rejects immediately on an already aborted signal without counting or calling jobUploads", async () => {
+    const clinicId = randomUUID();
+    const jobId = randomUUID();
+    const uploadId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    controller.abort(reason);
+    const deps = makeDeps(clinicId, jobId, uploadId);
+    const counts = zeroCounts();
+
+    await expect(
+      visitPdfJob(deps, clinicId, jobId, DELAYS, counts, controller.signal),
+    ).rejects.toBe(reason);
+    expect(counts.jobsVisited).toBe(0);
+    expect(deps.cleanup.jobUploads).not.toHaveBeenCalled();
+  });
+
   it("visitPdfUpload rejects immediately on an already aborted signal without calling advanceUpload", async () => {
     const clinicId = randomUUID();
     const jobId = randomUUID();
