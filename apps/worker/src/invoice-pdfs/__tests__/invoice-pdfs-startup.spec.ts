@@ -144,4 +144,40 @@ describe("createInvoicePdfRuntime startup races and teardown", () => {
     expect(platform.close).not.toHaveBeenCalled();
     expect(outbox.close).not.toHaveBeenCalled();
   });
+
+  it("does not clobber stopping state to running if final loop start() stops synchronously during activate()", async () => {
+    const clock = createClock();
+    const harness = createFakeTimers(clock);
+    const logs = createLogCapture();
+    const platform = fakeDatabase();
+    const outbox = fakeOutbox();
+    const resources = createFakeResources();
+    const openResources = vi.fn(async (_deps: unknown, _signal: AbortSignal) => resources);
+    let callCount = 0;
+    const runtime = createInvoicePdfRuntime({
+      env: validPdfEnv(),
+      databaseUrls: validPdfDatabaseUrls(),
+      platform,
+      outbox,
+      ids: { newId: () => "00000000-0000-7000-8000-000000000001" },
+      monotonicNow: clock.now,
+      wallNow: () => 1_700_000_000_000,
+      logger: logs.logger,
+      onRetired: vi.fn(),
+      timers: {
+        ...harness.timers,
+        after(delayMs, run) {
+          callCount += 1;
+          if (callCount === 3) void runtime.stop();
+          return harness.timers.after(delayMs, run);
+        },
+      },
+      openResources: openResources as never,
+    })!;
+
+    await runtime.start(new AbortController().signal);
+    runtime.activate();
+    await expect(runtime.readiness()).rejects.toThrow();
+    await runtime.close();
+  });
 });

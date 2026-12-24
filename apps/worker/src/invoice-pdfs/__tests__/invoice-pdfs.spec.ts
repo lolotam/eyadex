@@ -159,11 +159,11 @@ describe("createInvoicePdfRuntime switch and lifecycle", () => {
     await ctx.runtime!.close();
   });
 
-  it("close() still closes resources even if stop() rejects and propagates a fixed error", async () => {
+  it("close() normalizes raw resource close errors to pdf_resource_release_failed and shares one promise", async () => {
     const { runtime, resources } = setup();
     await runtime!.start(new AbortController().signal);
     runtime!.activate();
-    resources.close.mockRejectedValueOnce(new Error("pdf_resource_release_failed"));
+    resources.close.mockRejectedValueOnce(new Error("RAW_CLOSE_SENTINEL"));
 
     const first = runtime!.close();
     const second = runtime!.close();
@@ -175,6 +175,7 @@ describe("createInvoicePdfRuntime switch and lifecycle", () => {
     }
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).message).toBe("pdf_resource_release_failed");
+    expect((caught as Error).message).not.toContain("RAW_CLOSE_SENTINEL");
     await expect(second).rejects.toBe(caught);
     expect(resources.close).toHaveBeenCalledTimes(1);
   });

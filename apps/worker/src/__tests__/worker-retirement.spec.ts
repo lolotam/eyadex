@@ -216,4 +216,49 @@ describe("worker retirement and SIGTERM races", () => {
     await worker.close();
     expect(onCloseCalls).toBe(1);
   });
+
+  it("does not emit unhandledRejection when stop() rejects before startupSettled()", async () => {
+    const logs = createWorkerLogCapture();
+    const fakeTimers = createFakeShutdownTimers();
+    const exits: number[] = [];
+    const closeApplication = vi.fn(async () => undefined);
+    const release = vi.fn(async () => undefined);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const shutdown = createWorkerShutdown({
+        logger: logs.logger,
+        policy: {
+          drainMs: SHUTDOWN_TIMEOUT_MS,
+          watchdogMs: SHUTDOWN_WATCHDOG_MS,
+          useProcessExit: true,
+          exit: (code) => exits.push(code),
+        },
+        stop: () => Promise.reject(new Error("SYNTHETIC_EARLY_STOP_FAIL")),
+        closeApplication,
+        release,
+        timers: fakeTimers.timers,
+      });
+
+      const done = shutdown.request("SIGTERM");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      shutdown.startupSettled();
+      await done;
+
+      expect(unhandled).toEqual([]);
+      expect(closeApplication).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(exits).toEqual([1]);
+      expect(logs.shutdownLines().map((l) => l["msg"])).toEqual([
+        "worker shutdown started",
+        "worker shutdown failed",
+      ]);
+      expect(logs.raw()).not.toContain("SYNTHETIC_EARLY_STOP_FAIL");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

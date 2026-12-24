@@ -157,12 +157,13 @@ function testRetirementSubprocess(mode) {
     "import { createWorkerShutdown } from '/app/dist/shared/worker-shutdown.js';",
     "import { createWorker } from '/app/dist/worker.js';",
     "const logger = { level: 'info', info(){}, warn(){}, error(){}, fatal(){}, debug(){}, trace(){}, child(){ return this; } };",
+    "let drained = false;",
     "const shutdown = createWorkerShutdown({",
     "  logger,",
-    "  policy: { drainMs: 5000, watchdogMs: 10000, useProcessExit: true, exit: (c) => process.exit(c) },",
+    "  policy: { drainMs: 5000, watchdogMs: 10000, useProcessExit: true, exit: (c) => { console.log('RETIRED_EXIT:' + c + ':DRAINED:' + drained); process.exit(c); } },",
     "  stop: async () => new Promise((r) => setTimeout(r, 100)),",
     "  closeApplication: async () => {},",
-    "  release: async () => {},",
+    "  release: async () => { drained = true; },",
     "});",
     "await createWorker({ shutdown }, logger);",
     "shutdown.startupSettled();",
@@ -188,6 +189,11 @@ function testRetirementSubprocess(mode) {
     { encoding: "utf8", timeout: 15_000 },
   );
   assert.equal(out.status, 1, `expected exit 1 for ${mode}, got ${out.status}: ${out.stderr}`);
+  assert.equal(out.stderr, "", `expected empty stderr for ${mode}, got: ${out.stderr}`);
+  assert.ok(
+    out.stdout.includes("RETIRED_EXIT:1:DRAINED:true"),
+    `missing retirement sentinel for ${mode}: ${out.stdout}`,
+  );
 }
 
 async function run() {
