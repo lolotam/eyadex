@@ -87,15 +87,17 @@ multi-statement wall-clock duration; its transaction-start deadline is `6,000 ms
   `ConfigurationError` naming the three variable names only, with zero URL leakage.
 - Under `db.withNoTenant` (`eyadex_app` with `app.clinic_id = ''`), read-only `pg_catalog` queries
   verify the three ledger tables (forced RLS, app `SELECT`/`INSERT`, no app `DELETE`, no runtime
-  cross-role or `PUBLIC` `SELECT`/`INSERT`/`UPDATE`/`DELETE`, `eyadex_pdf_retention` `SELECT`/`DELETE`
-  only with no `INSERT`/`UPDATE`, exact mutable-column `UPDATE` lists, and `tenant`/`retention`
-  policies whose deparsed `pg_get_expr` matches the exact tenant isolation expression), the
-  three `pdf_display_revision` columns (`bigint`, `NOT NULL`, app `SELECT`, no app `UPDATE`), all
-  15 non-internal enabled triggers (`0077` and `0078`, bound to exact functions, `tgtype` and column
-  sets), `public.purge_invoice_pdf_evidence()` (`void`, `SECURITY DEFINER`, `search_path=pg_catalog`,
-  safe NOLOGIN owner `eyadex_pdf_retention` with no memberships, `EXECUTE` for `eyadex_dispatcher`
-  only), `public.invoice_pdf_capacity_change()` (safe NOLOGIN owner `eyadex_pdf_capacity`, no runtime
-  `EXECUTE`) and `public.invoice_pdf_capacity`.
+  cross-role or `PUBLIC` table-level `DELETE` via `has_table_privilege` or table-/column-level
+  `SELECT`/`INSERT`/`UPDATE` via `has_any_column_privilege`, `eyadex_pdf_retention` `SELECT`/`DELETE`
+  only with no table- or column-level `INSERT`/`UPDATE` via `has_any_column_privilege`, exact
+  mutable-column `UPDATE` lists, and `tenant`/`retention` policies whose deparsed `pg_get_expr`
+  matches the exact tenant isolation expression), the three `pdf_display_revision` columns (`bigint`,
+  `NOT NULL`, app `SELECT`, no app `UPDATE`), all 15 non-internal enabled triggers (`0077` and `0078`,
+  bound to exact functions, `tgtype` and column sets), `public.purge_invoice_pdf_evidence()` (`void`,
+  `SECURITY DEFINER`, `search_path=pg_catalog`, safe NOLOGIN owner `eyadex_pdf_retention` with no
+  memberships, `EXECUTE` for `eyadex_dispatcher` only), `public.invoice_pdf_capacity_change()` (safe
+  NOLOGIN owner `eyadex_pdf_capacity`, no runtime `EXECUTE`) and `public.invoice_pdf_capacity`
+  (no runtime or `PUBLIC` table-level `DELETE` or table-/column-level `SELECT`/`INSERT`/`UPDATE`).
 - Objects are resolved through `pg_class`/`pg_namespace` or `to_regprocedure` so OID-based privilege
   checks never raise `42P01` on `0076`/`0077`. `eyadex_pdf_retention` existence is checked with
   `to_regrole` before calling `has_table_privilege`, so isolated `0077` clusters never raise `42704`.
