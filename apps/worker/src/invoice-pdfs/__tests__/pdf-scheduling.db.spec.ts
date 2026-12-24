@@ -168,7 +168,6 @@ describe("pdf-scheduling.db", () => {
       claimNext: async (clinicId: string) => {
         if (clinicId === failing.clinicId && !failedOnce) {
           failedOnce = true;
-          markDone();
           throw new Error("claim_injected_failure");
         }
         return baseStore.claimNext(clinicId);
@@ -192,6 +191,7 @@ describe("pdf-scheduling.db", () => {
 
     const timers = {
       after(_delayMs: number, run: () => void) {
+        markDone();
         const handle = setTimeout(run, 0);
         return () => clearTimeout(handle);
       },
@@ -205,11 +205,9 @@ describe("pdf-scheduling.db", () => {
         seenClinics.add(job.clinicId);
         if ((await eligibility.eligible(job.clinicId)) === "ineligible") {
           await baseStore.recordFailure(job, "cancelled");
-          markDone();
           return makeJobResult({ outcome: "cancelled" });
         }
         await baseStore.supersede(job);
-        markDone();
         return makeJobResult({ outcome: "superseded" });
       },
       logger: capture.logger,
