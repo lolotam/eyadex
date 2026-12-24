@@ -30,13 +30,14 @@ rounds), PR 2 was split upfront into `2a` and `2b` to keep each pull request com
    (`poll-pdf-jobs.ts`, including retirement and `spoolLeftBehind` containment), and bounded
    sanitized diagnostics (`pdf-log.ts` and `INVOICE_PDF_LOG_EVENTS` in `shared/log-events.ts`). Zero
    worker registration.
-3. **P4b-3d.2b (PR 2b):** `sweepPage`/`scanPage`, pre-`settleJob` abort guard,
+3. **P4b-3d.2b (PR 2b, merged as `60988d73` via #224):** `sweepPage`/`scanPage`, pre-`settleJob` abort guard,
    `pdf-evidence-lane.ts`, `schedule-pdf-evidence.ts`, `probe-pdf-evidence.ts`,
    `purge-pdf-evidence.ts` and `A2.12` volume/delay measurements. Still zero worker registration.
 4. **P4b-3d.3 (PR 3):** lifecycle composition (`invoice-pdfs.ts`), synchronous shutdown supervision
    (`shared/worker-shutdown.ts`), startup extraction (`shared/start-worker.ts`), `main.ts` and
-   `worker.ts` registration (both kept at 300 lines or fewer), off-baseline `0076` boot proof and
-   container runtime verification (`docker/tests/pdf-worker-runtime.mjs`).
+   `worker.ts` registration (both kept at 300 lines or fewer), `releaseOwned` error visibility,
+   `poll-pdf-jobs.ts` post-cursor abort guard, off-baseline `0076` boot proof, `0078` disabled
+   restart proof, and container runtime verification (`docker/tests/pdf-worker-runtime.mjs`).
 
 ## Decisions
 
@@ -129,8 +130,11 @@ Before starting work, enabled startup verifies:
   clients, awaiting `blobs.verifyBucket(signal)` (unversioned only; no logo listing or synthetic GET).
 
 `openPdfRuntimeResources` checks `signal.aborted` before and after every await, records every owned
-handle immediately, and on error or abort destroys owned clients and closes the dedicated pool once
-via settled cleanup without closing borrowed `platform` or `outbox`, preserving the primary error.
+handle immediately, and settles every owned handle once via `Promise.allSettled` without closing
+borrowed `platform` or `outbox`. On startup error or abort, `releaseOwned` rejections are swallowed
+so the primary error is preserved (`===`). During shutdown (PR 3), `resources.close()` propagates
+`Error("pdf_resource_release_failed")` after settling all handles so the supervisor reports an
+unclean drain without raw `cause` or `AggregateError`.
 
 ### 5. Fair multi-cursor scheduling, diagnostics and shutdown supervision (PR 2 and PR 3)
 
@@ -151,12 +155,25 @@ via settled cleanup without closing borrowed `platform` or `outbox`, preserving 
   intact), the pre-`settleJob` abort guard, `pdf-evidence-lane.ts`, `schedule-pdf-evidence.ts`,
   read-only `PdfProbePass` aggregation, a separate hourly purge loop calling
   `purgeInvoicePdfEvidence` once per tenant turn, and `A2.12` volume/delay measurements.
-- PR 3 extracts `shared/worker-shutdown.ts` and `shared/start-worker.ts`, keeping `main.ts` and
-  `worker.ts` within 300 lines. Disabled limits stay 30 s drain / 45 s watchdog; enabled limits are
-  75 s drain / 90 s watchdog (requiring externally verified supervisor grace above 90 s before
-  activation). Stop requests latch synchronously, arm one referenced watchdog (including on
-  in-process `retire()` without an external signal), drain all started work via settled promises,
-  and exit `1` under `useProcessExit` on retirement or unclean drain even when racing `SIGTERM`.
+- **PR 3 (`P4b-3d.3`)** extracts `shared/worker-shutdown.ts` and `shared/start-worker.ts`, keeping
+  `main.ts` and `worker.ts` within 300 lines. `invoice-pdfs.ts` separates `start(signal)` (open,
+  verify and compose loops without timers) from `activate()` (start the 3 loops only after `listen()`
+  succeeds), exposes optional `invoicePdf` readiness only when enabled (rechecking stopping state
+  after `resources.ping()`), and `poll-pdf-jobs.ts` checks `if (signal.aborted) return STOP;` right
+  after `await cursor.next(signal)`. `shared/worker-shutdown.ts` replaces Nest's
+  `worker.enableShutdownHooks()` (Nest 12's signal hook calls `process.exit(0)` under
+  `useProcessExit: true`, racing retirement exit `1`), installs persistent `process.on("SIGTERM" |
+"SIGINT")` handlers, and wraps `createWorker`'s returned app in an outer `Proxy` intercepting
+  `close(signal?: string)` synchronously without mutating Nest's internal proxy. Disabled limits stay
+  30 s drain / 45 s watchdog; enabled limits are 75 s drain / 90 s watchdog (requiring externally
+  verified supervisor grace above 90 s before activation). Stop requests latch synchronously, arm one
+  referenced watchdog (including on in-process `retire()` without an external signal), drain all
+  started work via settled promises, and exit `1` under `useProcessExit` on retirement or unclean
+  drain even when racing `SIGTERM`. `main.ts` exports testable `bootWorker(env, options?)`. All new
+  and modified modules under `apps/worker/src/shared/` stay domain-free; the 4 pre-existing legacy
+  cross-domain files (`s3-pdf-blobs.ts`, `s3-pdf-logos.ts`, `s3-export-blobs.ts`,
+  `named-platform-sender.ts`) are frozen in a shrinking allowlist enforced by
+  `worker-boundaries.spec.ts` so PR 3 touches zero unrelated F3 or mail code.
 
 ## Consequences
 

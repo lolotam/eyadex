@@ -396,6 +396,137 @@ Zero worker registration (`main.ts` and `worker.ts` remain untouched until PR 3)
    - Real PostgreSQL 18 (`0078`, `eyadex_app`, `PDF_DEDICATED_POOL_OPTIONS`) volume suite in `pdf-volume-fixtures.ts` + `pdf-scan-volume.db.spec.ts`: tests `markerlessJobs` (mix of upload-free and `deleted`-only terminal jobs with `cleanup_due_at IS NULL`) and `retiredPublications` (`published` stamped with `ready` artifacts vs `expired` candidates on non-terminal jobs) across empty, single late candidate, full 21-candidate page (first 20 in exact order), and cross-clinic isolation. CI runs fast small volume (`700` / `100`) unconditionally with zero skips; explicit isolated benchmark mode (`EYADEX_PDF_VOLUME_BENCH=1`) runs full scale ladder (`700 / 7,000 / 70,000` `markerlessJobs` and `100 / 1,000 / 10,000` `retiredPublications`) with `3` warmup + `20` measured reads, recording `p50/p95/max`, timeout count (`4_000 ms` statement timeout is an activation blocker), and `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` as `eyadex_app` in the plan checkpoint.
    - Fake-clock worst-case first-sweep delay suite (`pdf-first-sweep-delay.spec.ts`) driving real `createPdfEvidenceScheduler` across `0, 1, 25, 26, 100, 1_000` clinics (busy, failing, suspended, full cleanup pages), newly due `failed`/`cancelled` job placed right after `jobs` cursor passes (page/cycle boundaries), `21, 41, 101` older due jobs ahead of target, normal/DB-delay/10s-timeout/store-failure scenarios, asserting approved load `maxFirstSweepDelayMs <= PDF_FIRST_SWEEP_TARGET_MS` (`3_600_000 ms`) and proving deliberate overload visibly exceeds `3_600_000 ms`.
 
+### P4b-3d pull request 3 contract
+
+Single Heavy PR (`T3-CODE/p4b3d-3-lifecycle-shutdown-wiring` from `60988d73`). `INVOICE_PDFS_ENABLED`
+stays `false` by default; zero `db/sql` edits, zero `DatabaseOptions`/`DispatcherOutbox` widening,
+zero `apps/api`/`@eyadex/api` imports in `apps/worker`, zero edits to `shared/log-events.ts`,
+`shared/config.ts`, or unrelated F3/mail modules. All non-plan files stay `<= 300` lines.
+`shared/worker-shutdown.ts`, `shared/start-worker.ts`, and `shared/ready.controller.ts` import zero
+business areas; `worker-boundaries.spec.ts` freezes a shrinking allowlist for the 4 legacy
+pre-existing cross-domain files in `apps/worker/src/shared/` (`s3-pdf-blobs.ts`, `s3-pdf-logos.ts`,
+`s3-export-blobs.ts`, `named-platform-sender.ts`).
+
+1. **`invoice-pdfs/pdf-runtime-resources.ts`**
+   - `releaseOwned(owned)` runs `Promise.allSettled([blobs.close, logos.close, db.close])` (settling
+     sync and async failures alike) and throws `new Error("pdf_resource_release_failed")` if any
+     handle rejected.
+   - `openPdfRuntimeResources`'s `catch (error)` runs `await releaseOwned(owned).catch(() => undefined); throw error;`
+     so startup rollback preserves exact primary error identity (`===`).
+   - Shutdown `resources.close()` keeps `closing ??= release()` and propagates
+     `"pdf_resource_release_failed"` to the supervisor without raw `cause` or `AggregateError`.
+
+2. **`invoice-pdfs/poll-pdf-jobs.ts`**
+   - Add `if (signal.aborted) return STOP;` immediately after
+     `try { position = await cursor.next(signal); } catch ...` and before
+     `if (position.kind === "wrapped")` / `settleClinic`.
+
+3. **`invoice-pdfs/invoice-pdfs.ts`**
+   - Export `InvoicePdfRuntimeDeps`
+     (`Omit<PdfRuntimeResourceDeps, "config" | "outbox"> & { readonly env: NodeJS.ProcessEnv; readonly outbox: Pick<DispatcherOutbox, "ping" | "purgeInvoicePdfEvidence">; readonly logger: Logger; readonly wallNow: () => number; readonly onRetired: () => void; readonly timers?: PdfTimers; readonly openResources?: typeof openPdfRuntimeResources; }`),
+     `InvoicePdfRuntime`
+     (`{ readonly readiness: () => Promise<void>; start(signal: AbortSignal): Promise<void>; activate(): void; stop(): Promise<void>; close(): Promise<void>; }`),
+     and `createInvoicePdfRuntime(deps): InvoicePdfRuntime | null`.
+   - Reads `readPdfRuntimeConfig(deps.env)` first; returns `null` immediately when disabled (zero
+     pool, S3 client, renderer, FS probe, timer, or readiness key).
+   - States: `idle` → `opening` → `prepared` → `running` → `stopping` / `retired` / `closed`.
+     `start(signal)` opens/verifies resources via a linked internal `AbortController` and composes
+     `createPdfJobPoller`, `createPdfEvidenceScheduler`, and `createPdfEvidencePurger` WITHOUT
+     starting any loop or timer (resources arriving after abort are recorded and closed once).
+   - `activate()` runs only after `listen()` succeeds, checks stop/retire before each
+     `loop.start()`, starts loops once, and routes partial start failure through `stop()`.
+   - `readiness()` rejects unless state is `running`, calls `await resources.ping()`, and rechecks
+     state after `ping()` so retirement/stop during ping never reports healthy.
+   - `onRetired` synchronously flips state to `retired` (closing readiness and new claims) and calls
+     `deps.onRetired()` once without awaiting the poller loop's own drain. `spoolLeftBehind=true`
+     retires; `uploadLeftUnresolved=true` alone does NOT retire.
+   - `stop()` latches synchronously, aborts the internal startup controller, synchronously starts
+     `stop()` on all 3 loops, and awaits startup + all loop stops via `Promise.allSettled`.
+     `close()` awaits `stop()` then closes owned resources (memoized) even if `stop()` rejected,
+     throwing a fixed error if any phase failed; never closes borrowed `platform` or `outbox`.
+
+4. **`shared/worker-shutdown.ts`**
+   - Export `SHUTDOWN_TIMEOUT_MS = 30_000`, `SHUTDOWN_WATCHDOG_MS = 45_000`,
+     `EXTENDED_SHUTDOWN_TIMEOUT_MS = 75_000`, `EXTENDED_SHUTDOWN_WATCHDOG_MS = 90_000`,
+     `WorkerStopTrigger = "SIGTERM" | "SIGINT" | "app.close()" | "retire" | "startup"`,
+     `WorkerExitPolicy { readonly drainMs: number; readonly watchdogMs: number; readonly useProcessExit: boolean; readonly exit: (code: 0 | 1) => void; }`,
+     `WorkerShutdown { readonly signal: AbortSignal; readonly stopping: boolean; readonly retired: boolean; install(): void; retire(): void; request(trigger: WorkerStopTrigger): Promise<void>; startupSettled(): void; }`,
+     and `createWorkerShutdown(deps)` where `deps` accepts
+     `{ readonly logger: Logger; readonly policy: WorkerExitPolicy; readonly stop: () => Promise<void>; readonly release: () => Promise<void>; readonly closeApplication: () => Promise<void>; readonly onUncleanShutdown?: (signal: string) => void; readonly timers?: ... }`
+     (optional injectable timers/clock for deterministic boundary tests at `29_999/30_000`,
+     `44_999/45_000`, `74_999/75_000`, `89_999/90_000`).
+   - Persistent `process.on("SIGTERM" | "SIGINT")` installed once and removed on completion; NEVER
+     uses `worker.enableShutdownHooks()`.
+   - First `request(trigger)` or `retire()` synchronously (before first `await`): sets
+     `stopping = true`, reserves the memoized shutdown promise, sets `retired = true` if
+     `trigger === "retire"` (even if a signal already started shutdown), arms ONE referenced watchdog
+     (`setTimeout` without `.unref()`) that does NOT reset on subsequent signals, logs
+     `"worker shutdown started"` once (`{ signal: trigger }`), aborts `shutdown.signal`, and invokes
+     `stop()` synchronously (catching sync throws).
+   - Drain sequence: awaits startup gate (`startupSettled()`) + `stop()` via `Promise.allSettled`,
+     calls `closeApplication()` once (waiting for in-flight HTTP requests before releasing pools),
+     runs `release()` settling all handles, tracks `failed = true` on any rejection/sync throw,
+     enforces `drainMs` (`"worker shutdown timed out"` at `error` level without releasing pools
+     early while work is draining).
+   - Exit rules (`useProcessExit: true`): clean `SIGTERM`/`SIGINT` (or signal-only startup abort
+     with clean release) → `exit(0)`; `retire()` (alone, before signal, or mid-signal-drain) →
+     `exit(1)`; startup failure, drain/release failure, or drain/watchdog timeout → `exit(1)`.
+     Explicit `app.close()` without signal/retire does not force `exit(0)` and preserves
+     `onUncleanShutdown(signal)` compatibility. `retire(): void` returns synchronously without
+     awaiting `request("retire")`.
+   - Logs ONLY existing `WORKER_LOG_EVENTS` (`worker started`, `worker failed to start`,
+     `worker shutdown started`, `worker shutdown completed`, `worker shutdown failed`,
+     `worker shutdown timed out`); never emit raw `err.message`, `cause`, `original`, SQL, paths,
+     URLs, or IDs; a throwing logger never blocks abort, drain, or exit.
+
+5. **`shared/start-worker.ts`**
+   - Export `WorkerLoop`, `PreparedWorkerRuntime`, `ExistingWorkerRuntime`, and
+     `startWorker(deps)` with pure generic interfaces (zero business-area imports).
+   - Checks `shutdown.signal.throwIfAborted()` before and after every `await` and before every
+     synchronous `start()`: `await runtime?.start(shutdown.signal)` → `await exportsRuntime?.start()`
+     (on abort during `exportsRuntime.start()`, call `exportsRuntime.stop()` and wait for both before
+     closing) → `await listen()` → `runtime?.activate()` → `loops.forEach(loop.start())` → log
+     `"worker started"`. Calls `shutdown.startupSettled()` in `finally` before awaiting shutdown on
+     abort (zero deadlock).
+
+6. **`worker.ts` & `main.ts`**
+   - `worker.ts` (`<= 300` lines): keeps `createWorker(deps, logger, policy?)`, re-exports
+     `SHUTDOWN_WATCHDOG_MS` (and extended constants) + `watchShutdown` for `worker.spec.ts`
+     compatibility; adds optional `shutdown?: WorkerShutdown` to `WorkerDependencies`; captures
+     `const rawClose = app.close.bind(app)` and returns an outer `Proxy` intercepting
+     `close(signal?: string)` synchronously and delegating to
+     `shutdown.request(signal === "SIGTERM" || signal === "SIGINT" ? signal : "app.close()")` (never
+     mutating `app.close = ...`). When `deps.shutdown` is omitted, creates a local non-exiting
+     `WorkerShutdown` preserving `worker.spec.ts` logs and `onUncleanShutdown(signal)`.
+   - `main.ts` (`<= 300` lines): exports
+     `bootWorker(env, options?: { readonly useProcessExit?: boolean; readonly exit?: (code: 0 | 1) => void; readonly port?: number; })`;
+     auto-boots only when invoked as main entrypoint; registers progressive ownership so partial init
+     failures never leak pools; installs `shutdown` before first `await`; adds
+     `...(pdf === null ? {} : { invoicePdf: pdf.readiness })` to `readiness`; picks `30_000/45_000`
+     when `pdf === null` and `75_000/90_000` when `pdf !== null`; never calls
+     `worker.enableShutdownHooks()` or duplicate `watchShutdown()`.
+
+7. **DB proofs, container runtime test, CI & doc comments**
+   - `apps/worker/src/__tests__/worker-pdf-baseline.db.spec.ts`: throwaway `0076` DB via
+     `pdf-runtime-fixtures.ts`; tests `bootWorker` with `[undefined, "", "false"]` (`/health` `200`,
+     `/health/ready` `200` with exact `{ app, dispatcher, platform }` and no `invoicePdf`, zero
+     runtime `pg_stat_activity` sessions before `dropTempDb()`) and with `validPdfEnv()` (refuses
+     with `PdfPrerequisiteError` `stage === "database"`, zero listen/`worker started`, zero leaked
+     sessions before `dropTempDb()`).
+   - `apps/worker/src/__tests__/worker-pdf-restart.db.spec.ts`: isolated `0078` test verifying
+     disabled restart twice with due PDF evidence leaves jobs/uploads/artifacts/capacity untouched.
+   - `docker/tests/pdf-worker-runtime.mjs` (`<= 240` lines, run on CI host in
+     `.github/workflows/ci.yml` `worker-image` job): tests (a) `INVOICE_PDFS_ENABLED=false` with
+     real default CMD/entrypoint, `--read-only --cap-drop ALL --security-opt no-new-privileges`,
+     `eyadex` user + `tini` PID 1, `/health` `200`, `/health/ready` `503` with exact 3 legacy keys
+     only, zero `invoice pdf` logs, `docker stop -t 60` exit `0`, zero synthetic secret leakage;
+     (b) invalid `INVOICE_PDFS_ENABLED=INVALID_PDF_SWITCH_SENTINEL` exits `1` within `15 s` with
+     `worker failed to start` naming `INVOICE_PDFS_ENABLED` and NOT the sentinel value; (c) separate
+     retirement subprocess test inside the image proving `retire()` alone and `SIGTERM` racing
+     `retire()` exit `1`.
+   - Implementation commit updates `apps/worker/Dockerfile` stop-grace comment,
+     `shared/ready.controller.ts` doc comment, and `CLAUDE.architecture.md` line 108.
+
 **Compose an optional runtime**
 
 - [ ] Add `pdf-runtime-config.ts` and `invoice-pdfs.ts` following the finance export factory pattern. In `apps/worker/src/main.ts` construct the optional runtime once. Read the switch first. Missing, empty or `false` returns no runtime. Only literal `true` reaches enabled construction. Reject other values with a sanitized configuration error. Document the off default and empty placeholders in `.env.example` during implementation only.
@@ -570,3 +701,7 @@ Follow specify → clarify → plan → tasks → analyze → implement. This do
 **P4b-3d pull request 2b tests first and implemented, 2026-12-24.** Gemini Helium Medium authored the 9 independent red-first test and fixture files (`682abb4f`, failing `6/6` unit suites strictly on missing contracted modules/members with `pdf-evidence-pages.spec.ts` `7 failed | 1 passed`, and `pdf-scan-volume.db.spec.ts` passing `2/2` on PG18 against existing `PgPdfScanStore`). GLM 5.4 High then implemented the 7 production files (`6eed4c2a`: `visit-pdf-job.ts`, `sweep-pdf-evidence.ts`, `scan-pdf-evidence.ts`, `pdf-evidence-lane.ts`, `probe-pdf-evidence.ts`, `schedule-pdf-evidence.ts`, `purge-pdf-evidence.ts`, all `<= 300` lines, max `294`). Gemini Helium Medium fixed the DB timer shim and `createFakeTimers` `O(1)` active set (`a0f1e1a6`, reducing `pdf-first-sweep-delay.spec.ts` to `903 ms` with `1,000` clinics in `449 ms`), after which `pdf-evidence-scheduling.db.spec.ts` passed `3/3` consecutive runs and `pdf-scan-volume.db.spec.ts` (CI mode) passed `2/2`. The initial 24-mutant foreground sweep killed `20/24` and caught 3 test gaps (`M4`, `M11`, `M18`) plus 1 script placement bug (`M23`); Gemini Helium Medium pinned `M4`/`M11`/`M18` (`d703d723`), after which **`24/24` foreground mutations were killed** (`MUTATE_EXIT=0`). Verified locally (`19` files vs `origin/main`, `+3,415/-24`, all `18` non-plan files `<= 300` lines, max `300`): Prettier clean (`exit 0`), `0` banned terms on added lines, `pnpm typecheck` (`17/17`, `exit 0`), `pnpm lint` (`17/17`, `0` errors, `2` pre-existing untouched web warnings), `@eyadex/worker build` (`exit 0`), `11/11` PR 2a+2b unit files (`84/84` in `3.64s`), full `@eyadex/worker test` (`93 passed | 2 failed` files, `1,278 passed | 3 failed` tests — strictly the 3 known Windows-only logo failures in `execute-pdf-job-slow-logo.spec.ts` and `pdf-logo-file.spec.ts`), and spotless PG18 hygiene (`admitted=0 clinics=0 temp_dbs=0 temp_roles=0 disabled_triggers=0`). Full **`A2.12` isolated PG18 (`0078`, `eyadex_app`, `4_000 ms` timeout) benchmark** (`EYADEX_PDF_VOLUME_BENCH=1`, 3 warmup + 20 measured reads, `0` timeouts, `0|0|0|0|0` hygiene): `markerlessJobs` at `700` (empty `p50=6.50 / p95=7.61 / max=7.65 ms`, EXPLAIN `0.237 ms` / `16` hits; single `6.63/7.68/8.28 ms`; full `6.55/8.11/9.80 ms`), `7,000` (empty `6.43/7.28/7.33 ms`, EXPLAIN `0.730 ms` / `134` hits; single `9.84/12.79/12.87 ms`; full `14.10/16.73/22.31 ms`), and `70,000` (empty `p50=12.39 / p95=23.25 / max=56.96 ms`, EXPLAIN `6.236 ms` / `1,301` hits; single `11.30/25.01/28.64 ms`, EXPLAIN `5.290 ms`; full `11.99/29.60/31.70 ms`, EXPLAIN `5.521 ms` / `1,386` hits, `0` reads); `retiredPublications` at `100` (empty `8.59/10.47/11.08 ms`, EXPLAIN `0.493 ms`; single `33.87/68.52/96.68 ms`; full `15.36/46.44/87.28 ms`), `1,000` (empty `13.49/53.43/57.73 ms`, EXPLAIN `0.444 ms`; single `8.90/34.00/34.99 ms`; full `17.71/70.33/86.58 ms`), and `10,000` (empty `p50=6.91 / p95=14.07 / max=14.20 ms`, EXPLAIN `0.234 ms` / `8` hits; single `7.40/10.62/10.79 ms`, EXPLAIN `0.676 ms` / `17` hits; full `10.44/13.60/14.17 ms`, EXPLAIN `0.923 ms` / `178` hits, `0` reads, triple `Index Scan`). In `pdf-first-sweep-delay.spec.ts`, `0, 1, 25, 26, 100, 1_000` clinics, boundaries `0/24/25`, `21/41/101` backlog jobs, mixed failing/busy/suspended/storeFailed, and single-clinic `10 s` visits all stayed `<= 3_600_000 ms`, while deliberate overload (`361` clinics × `10 s` visits) visibly exceeded `3_600_000 ms`. Zero worker registration, zero `db/sql` edits, `INVOICE_PDFS_ENABLED=false`.
 
 **P4b-3d pull request 2b review round 1, 2026-12-24.** PR #224 opened Ready at `b7e3667d`; Codex completed both Code Review (`0` findings) and Security Review (`0` findings) clean on `b7e3667d`, and `6/7` non-skipped CI checks passed on [run 51572065819](https://github.com/lolotam/eyadex/actions/runs/51572065819) (`verify`, `api-image`, `worker-image`, `pdf-reproduction`, and both `Socket Security` checks; `CodeRabbit` skipped for billing, `db` still running at push time). Gemini Neon High Round 1 found `0 P0`, `0 P1`, `0 P2`, and `3 P3` — all in unit/measurement tests with zero production or security defects (`P3-1` over-fired round-robin loop in `pdf-evidence-cancellation.spec.ts`, `P3-2` unpinned `post_abort` and zero-valued `overview` in `probe-pdf-evidence.spec.ts`, and `P3-3` missing `perVisitMs` on `scanPage`/`probes.overview` plus zero-progress `busySet` in `pdf-first-sweep-delay.spec.ts`). Gemini Helium Medium hardened all three test files in `ab8f3d81` (switching deliberate overload to `40` clinics × `10 s` across all `10` lanes; line counts `278`, `299`, `284`). Verified locally with `3/3` Round 1 non-vacuous mutations killed, `11/11` PR 2a+2b unit suites (`84/84`), Prettier, `@eyadex/worker` `typecheck`/`lint`/`build`, and all `18` non-plan files `<= 300` lines (max `300`). Zero production files changed since `b7e3667d`. One of three shared rounds is used; Round 2 reads the pushed head carrying this checkpoint.
+
+**P4b-3d pull request 2b review round 2 and merged, 2026-12-24.** Round 2 passed on `3d588ae8` with zero findings from Codex Code Review (`3d588ae8`, Security Review clean on `b7e3667d` with zero production changes since) and Gemini Neon High (`No findings (P0–P3)`), and all 8 CI checks passed on [run 51574311299](https://github.com/lolotam/eyadex/actions/runs/51574311299) (`7` passed, `CodeRabbit` skipped for billing, `MergePilot` no reply). PR #224 merged into `main` via merge commit `60988d73` (`60988d7326c658e9d4157929eaca3fdde06fff7c`); `origin/lovable` stayed untouched at `90683a1e269296e50a1f559ae91650b941c28a2c`. Post-merge `main` CI and production deployment verification are still pending.
+
+**P4b-3d pull request 3 started, 2026-12-24.** Branch `T3-CODE/p4b3d-3-lifecycle-shutdown-wiring` starts at `60988d73` (`t3-p4b3d-3`). Astra 6.3 High completed the read-only contract re-check; `ADR-0043` and `### P4b-3d pull request 3 contract` above freeze the single-PR lifecycle, shutdown supervision, `releaseOwned` error visibility, `poll-pdf-jobs.ts` abort check, `0076`/`0078` proofs, container runtime test, and shrinking 4-file `shared/` legacy allowlist (keeping unrelated F3/mail code untouched). Gemini Helium Medium authors the 14 independent red-first test/fixture files next. `INVOICE_PDFS_ENABLED=false` remains default everywhere.
