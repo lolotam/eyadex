@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDatabase, sql, type Database } from "@eyadex/db";
 
+import { PdfCauseError } from "../domain/pdf-artifact.ts";
 import { PgPdfClinicFinder } from "../persistence/pg-pdf-clinic-finder.ts";
 import { PDF_CLINIC_PAGE_MAX } from "../ports/pdf-clinic-finder.ts";
 import { ownerOnDb, testDbUrls } from "./pdf-runtime-fixtures.ts";
@@ -76,11 +77,37 @@ afterAll(async () => {
 describe("PgPdfClinicFinder", () => {
   it("A2.1 validates limit and cursor before querying the database", async () => {
     const finder = new PgPdfClinicFinder(platform);
-    for (const badLimit of [0, -1, 26, 1.5, Number.NaN]) {
-      await expect(finder.page(null, badLimit)).rejects.toThrow(RangeError);
+    const spy = vi.spyOn(platform, "withNoTenant");
+    try {
+      for (const badLimit of [0, -1, 26, 1.5, Number.NaN]) {
+        await expect(finder.page(null, badLimit)).rejects.toThrow(RangeError);
+      }
+      for (const badAfter of ["", "not-a-uuid", "1234"]) {
+        await expect(finder.page(badAfter, 10)).rejects.toThrow(TypeError);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
     }
-    for (const badAfter of ["", "not-a-uuid", "1234"]) {
-      await expect(finder.page(badAfter, 10)).rejects.toThrow(TypeError);
+  });
+
+  it("A2.1 wraps database failures in PdfCauseError('pdf_db_unavailable') preserving cause", async () => {
+    const finder = new PgPdfClinicFinder(platform);
+    const rawError = new Error("connection lost");
+    const spy = vi.spyOn(platform, "withNoTenant").mockRejectedValueOnce(rawError);
+    try {
+      let caught: unknown;
+      try {
+        await finder.page(null, 10);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(PdfCauseError);
+      const err = caught as PdfCauseError;
+      expect(err.pdfCause).toBe("pdf_db_unavailable");
+      expect(err.cause).toBe(rawError);
+    } finally {
+      spy.mockRestore();
     }
   });
 

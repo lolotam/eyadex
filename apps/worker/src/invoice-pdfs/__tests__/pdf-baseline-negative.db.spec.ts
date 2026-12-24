@@ -42,24 +42,18 @@ function openDbPools(dbName: string) {
     platform: dbUrlFor(base.platform, dbName),
     dispatcher: dbUrlFor(base.dispatcher, dbName),
   };
-  const app = createDatabase({
-    url: urls.app,
-    role: "eyadex_app",
-    ids,
-    maxConnections: 2,
-    transactionTimeoutMs: 4_000,
-    connectTimeoutSeconds: 2,
-  });
-  const platform = createDatabase({
-    url: urls.platform,
-    role: "eyadex_platform",
-    ids,
-    maxConnections: 1,
-    transactionTimeoutMs: 4_000,
-    connectTimeoutSeconds: 2,
-  });
-  const dispatcher = createDispatcherOutbox({ url: urls.dispatcher });
-  return { app, platform, dispatcher, urls };
+  const cfg = { ids, transactionTimeoutMs: 4_000, connectTimeoutSeconds: 2 };
+  return {
+    app: createDatabase({ url: urls.app, role: "eyadex_app", maxConnections: 2, ...cfg }),
+    platform: createDatabase({
+      url: urls.platform,
+      role: "eyadex_platform",
+      maxConnections: 1,
+      ...cfg,
+    }),
+    dispatcher: createDispatcherOutbox({ url: urls.dispatcher }),
+    urls,
+  };
 }
 
 async function withDbPools<T>(
@@ -105,6 +99,22 @@ describe("verifyPdfDatabase negative baseline checks", () => {
       ownerOnDb(cloneOwnerUrl, revertSql);
     }
   }
+
+  async function withMutations(items: readonly [string, string, string][]): Promise<void> {
+    for (const [on, off, label] of items) await withMutation(on, off, label);
+  }
+
+  async function withDisabledTriggers(triggers: readonly [string, string][]): Promise<void> {
+    for (const [table, trigger] of triggers) {
+      await withMutation(
+        `ALTER TABLE public.${table} DISABLE TRIGGER ${trigger};`,
+        `ALTER TABLE public.${table} ENABLE TRIGGER ${trigger};`,
+        `disabled-${trigger}`,
+      );
+    }
+  }
+
+  const tenantCond = `clinic_id = NULLIF(current_setting('app.clinic_id', true), '')::uuid`;
 
   beforeAll(() => {
     const base = testDbUrls();
@@ -152,7 +162,7 @@ describe("verifyPdfDatabase negative baseline checks", () => {
   }, 60_000);
 
   it("A1.6 rejects each disabled 0078 trigger and a rebound trigger function", async () => {
-    const triggers0078: readonly [string, string][] = [
+    await withDisabledTriggers([
       ["invoice_pdf_jobs", "invoice_pdf_job_clock"],
       ["invoice_pdf_upload_attempts", "invoice_pdf_upload_clock"],
       ["invoice_pdf_artifacts", "invoice_pdf_artifact_clock"],
@@ -160,14 +170,7 @@ describe("verifyPdfDatabase negative baseline checks", () => {
       ["invoice_pdf_upload_attempts", "invoice_pdf_upload_cleanup_guard"],
       ["invoice_pdf_artifacts", "invoice_pdf_artifact_lifecycle"],
       ["invoice_pdf_upload_attempts", "invoice_pdf_upload_lifecycle"],
-    ];
-    for (const [table, trigger] of triggers0078) {
-      await withMutation(
-        `ALTER TABLE public.${table} DISABLE TRIGGER ${trigger};`,
-        `ALTER TABLE public.${table} ENABLE TRIGGER ${trigger};`,
-        `disabled-${trigger}`,
-      );
-    }
+    ]);
     await withMutation(
       `DROP TRIGGER invoice_pdf_job_clock ON public.invoice_pdf_jobs;
        CREATE TRIGGER invoice_pdf_job_clock BEFORE INSERT OR UPDATE ON public.invoice_pdf_jobs
@@ -180,49 +183,43 @@ describe("verifyPdfDatabase negative baseline checks", () => {
   });
 
   it("A1.6 rejects disabled 0077 guard triggers", async () => {
-    const triggers0077: readonly [string, string][] = [
+    await withDisabledTriggers([
       ["clinics", "clinics_pdf_display_revision"],
       ["invoice_pdf_jobs", "invoice_pdf_capacity_change"],
       ["invoice_pdf_jobs", "invoice_pdf_job_guard"],
       ["invoice_pdf_upload_attempts", "invoice_pdf_upload_guard"],
       ["invoice_pdf_artifacts", "invoice_pdf_artifact_deleted"],
-    ];
-    for (const [table, trigger] of triggers0077) {
-      await withMutation(
-        `ALTER TABLE public.${table} DISABLE TRIGGER ${trigger};`,
-        `ALTER TABLE public.${table} ENABLE TRIGGER ${trigger};`,
-        `disabled-${trigger}`,
-      );
-    }
+    ]);
   });
 
   it("A1.6 rejects writable pdf_display_revision, revoked status UPDATE, app DELETE, disabled RLS, missing retention policy, and failing dispatcher ping", async () => {
-    await withMutation(
-      `GRANT UPDATE (pdf_display_revision) ON public.clinics TO eyadex_app;`,
-      `REVOKE UPDATE (pdf_display_revision) ON public.clinics FROM eyadex_app;`,
+    const g = (priv: string, tbl: string, to: string, label: string): [string, string, string] => [
+      `GRANT ${priv} ON public.${tbl} TO ${to};`,
+      `REVOKE ${priv} ON public.${tbl} FROM ${to};`,
+      label,
+    ];
+    const r = g("UPDATE (status)", "invoice_pdf_jobs", "eyadex_app", "revoke-app-update-status");
+    const appRev = g(
+      "UPDATE (pdf_display_revision)",
+      "clinics",
+      "eyadex_app",
       "app-update-pdf_display_revision",
     );
-    await withMutation(
-      `REVOKE UPDATE (status) ON public.invoice_pdf_jobs FROM eyadex_app;`,
-      `GRANT UPDATE (status) ON public.invoice_pdf_jobs TO eyadex_app;`,
-      "revoke-app-update-status",
-    );
-    await withMutation(
-      `GRANT DELETE ON public.invoice_pdf_jobs TO eyadex_app;`,
-      `REVOKE DELETE ON public.invoice_pdf_jobs FROM eyadex_app;`,
-      "app-delete-invoice_pdf_jobs",
-    );
-    await withMutation(
-      `ALTER TABLE public.invoice_pdf_jobs NO FORCE ROW LEVEL SECURITY;`,
-      `ALTER TABLE public.invoice_pdf_jobs FORCE ROW LEVEL SECURITY;`,
-      "no-force-rls",
-    );
-    await withMutation(
-      `DROP POLICY retention ON public.invoice_pdf_jobs;`,
-      `CREATE POLICY retention ON public.invoice_pdf_jobs TO eyadex_pdf_retention
-         USING (clinic_id = NULLIF(current_setting('app.clinic_id', true), '')::uuid);`,
-      "missing-retention-policy",
-    );
+    await withMutations([
+      appRev,
+      [r[1], r[0], r[2]],
+      g("DELETE", "invoice_pdf_jobs", "eyadex_app", "app-delete-invoice_pdf_jobs"),
+      [
+        "ALTER TABLE public.invoice_pdf_jobs NO FORCE ROW LEVEL SECURITY;",
+        "ALTER TABLE public.invoice_pdf_jobs FORCE ROW LEVEL SECURITY;",
+        "no-force-rls",
+      ],
+      [
+        "DROP POLICY retention ON public.invoice_pdf_jobs;",
+        `CREATE POLICY retention ON public.invoice_pdf_jobs TO eyadex_pdf_retention USING (${tenantCond});`,
+        "missing-retention-policy",
+      ],
+    ]);
     const clone = requireClone();
     await expectDbPrerequisiteFailure(
       () =>
@@ -236,54 +233,65 @@ describe("verifyPdfDatabase negative baseline checks", () => {
     );
   });
 
+  it("A1.6 rejects unexpected column-level UPDATE grants on PDF tables", async () => {
+    const grants: readonly [string, string, string, string][] = [
+      ["status", "invoice_pdf_jobs", "eyadex_platform", "col-update-platform"],
+      ["status", "invoice_pdf_jobs", "eyadex_pdf_retention", "col-update-retention"],
+      ["admitted", "invoice_pdf_capacity", "eyadex_app", "col-update-capacity-app"],
+    ];
+    await withMutations(
+      grants.map(([col, table, role, label]) => [
+        `GRANT UPDATE (${col}) ON public.${table} TO ${role};`,
+        `REVOKE UPDATE (${col}) ON public.${table} FROM ${role};`,
+        label,
+      ]),
+    );
+  });
+
   it("A1.6 rejects weakened tenant policy expression", async () => {
-    const cond = `clinic_id = NULLIF(current_setting('app.clinic_id', true), '')::uuid`;
-    await withMutation(
-      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (true) WITH CHECK (${cond});`,
-      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (${cond});`,
-      "weakened-tenant-using",
-    );
-    await withMutation(
-      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (true);`,
-      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (${cond});`,
-      "weakened-tenant-with-check",
-    );
+    const base = `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app`;
+    const restore = `${base} USING (${tenantCond}) WITH CHECK (${tenantCond});`;
+    await withMutations([
+      [`${base} USING (true) WITH CHECK (${tenantCond});`, restore, "weakened-tenant-using"],
+      [`${base} USING (${tenantCond}) WITH CHECK (true);`, restore, "weakened-tenant-with-check"],
+    ]);
   });
 
   it("A1.6 rejects non-app INSERT grant on ledger table", async () => {
     await withMutation(
-      `GRANT INSERT ON public.invoice_pdf_artifacts TO eyadex_auth;`,
-      `REVOKE INSERT ON public.invoice_pdf_artifacts FROM eyadex_auth;`,
+      "GRANT INSERT ON public.invoice_pdf_artifacts TO eyadex_auth;",
+      "REVOKE INSERT ON public.invoice_pdf_artifacts FROM eyadex_auth;",
       "non-app-insert-grant",
     );
   });
 
   it("A1.6 rejects purge_invoice_pdf_evidence grant drift, wrong owner role, or missing function", async () => {
-    await withMutation(
-      `REVOKE EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() FROM eyadex_dispatcher;`,
-      `GRANT EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() TO eyadex_dispatcher;`,
-      "revoke-dispatcher-exec",
-    );
-    await withMutation(
-      `GRANT EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() TO eyadex_app;`,
-      `REVOKE EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() FROM eyadex_app;`,
-      "grant-app-exec",
-    );
-    await withMutation(
-      `GRANT EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() TO PUBLIC;`,
-      `REVOKE EXECUTE ON FUNCTION public.purge_invoice_pdf_evidence() FROM PUBLIC;`,
-      "grant-public-exec",
-    );
-    await withMutation(
-      `ALTER FUNCTION public.purge_invoice_pdf_evidence() OWNER TO "${ownerRoleName}";`,
-      `ALTER FUNCTION public.purge_invoice_pdf_evidence() OWNER TO eyadex_pdf_retention;`,
-      "wrong-purge-owner",
-    );
+    const fn = "public.purge_invoice_pdf_evidence()";
+    const ex = (v: string, p: string, r: string) => `${v} EXECUTE ON FUNCTION ${fn} ${p} ${r};`;
+    const own = (r: string) => `ALTER FUNCTION ${fn} OWNER TO ${r};`;
+    await withMutations([
+      [
+        ex("REVOKE", "FROM", "eyadex_dispatcher"),
+        ex("GRANT", "TO", "eyadex_dispatcher"),
+        "revoke-dispatcher-exec",
+      ],
+      [ex("GRANT", "TO", "eyadex_app"), ex("REVOKE", "FROM", "eyadex_app"), "grant-app-exec"],
+      [ex("GRANT", "TO", "PUBLIC"), ex("REVOKE", "FROM", "PUBLIC"), "grant-public-exec"],
+      [own(`"${ownerRoleName}"`), own("eyadex_pdf_retention"), "wrong-purge-owner"],
+    ]);
+    const fnDef = ownerOnDb(cloneOwnerUrl, `SELECT pg_get_functiondef('${fn}'::regprocedure);`);
     const clone = requireClone();
-    ownerOnDb(cloneOwnerUrl, `DROP FUNCTION public.purge_invoice_pdf_evidence();`);
-    await expectDbPrerequisiteFailure(
-      () => verifyPdfDatabase(clone.app, clone.platform, clone.dispatcher, clone.urls),
-      "missing-purge-function",
-    );
+    ownerOnDb(cloneOwnerUrl, `DROP FUNCTION ${fn};`);
+    try {
+      await expectDbPrerequisiteFailure(
+        () => verifyPdfDatabase(clone.app, clone.platform, clone.dispatcher, clone.urls),
+        "missing-purge-function",
+      );
+    } finally {
+      ownerOnDb(
+        cloneOwnerUrl,
+        `${fnDef}; ALTER FUNCTION ${fn} OWNER TO eyadex_pdf_retention; REVOKE ALL ON FUNCTION ${fn} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${fn} TO eyadex_dispatcher;`,
+      );
+    }
   });
 });
