@@ -33,6 +33,7 @@ const makeHarness = (
     drainMs?: number;
     watchdogMs?: number;
     stop?: () => Promise<void>;
+    closeApplication?: () => Promise<void>;
     release?: () => Promise<void>;
   } = {},
 ) => {
@@ -44,7 +45,7 @@ const makeHarness = (
     logger: logs.logger,
     policy,
     stop: overrides.stop ?? noop,
-    closeApplication: noop,
+    closeApplication: overrides.closeApplication ?? noop,
     release: overrides.release ?? noop,
     timers: fakeTimers.timers,
   });
@@ -159,20 +160,13 @@ describe("worker-shutdown constants and synchronous latch", () => {
   );
 
   it("runs closeApplication and release even when stop rejects, sanitizes logs, and exits 1", async () => {
-    const logs = createWorkerLogCapture();
-    const fakeTimers = createFakeShutdownTimers();
-    const exits: number[] = [];
-    const release = vi.fn(async () => undefined);
-    const closeApplication = vi.fn(async () => undefined);
+    const release = vi.fn(noop);
+    const closeApplication = vi.fn(noop);
     const sentinel = "SYNTHETIC_SECRET_STOP_FAILURE";
-
-    const shutdown = createWorkerShutdown({
-      logger: logs.logger,
-      policy: basePolicy(exits),
+    const { logs, exits, shutdown } = makeHarness({
       stop: async () => Promise.reject(new Error(sentinel)),
       closeApplication,
       release,
-      timers: fakeTimers.timers,
     });
     shutdown.startupSettled();
     await shutdown.request("SIGTERM");
@@ -212,20 +206,12 @@ describe("worker-shutdown constants and synchronous latch", () => {
   });
 
   it("catches sync throw from stop() and still releases and exits 1", async () => {
-    const logs = createWorkerLogCapture();
-    const fakeTimers = createFakeShutdownTimers();
-    const exits: number[] = [];
     const release = vi.fn(async () => undefined);
-
-    const shutdown = createWorkerShutdown({
-      logger: logs.logger,
-      policy: basePolicy(exits),
+    const { logs, exits, shutdown } = makeHarness({
       stop: () => {
         throw new Error("sync-stop-boom");
       },
-      closeApplication: noop,
       release,
-      timers: fakeTimers.timers,
     });
     shutdown.startupSettled();
     await shutdown.request("SIGTERM");
@@ -268,7 +254,13 @@ describe("worker-shutdown constants and synchronous latch", () => {
 
   it("does not log completed after drain timeout when stop later resolves", async () => {
     const stopDeferred = createDeferred<void>();
-    const { logs, fakeTimers, shutdown } = makeHarness({ stop: () => stopDeferred.promise });
+    const closeApplication = vi.fn(async () => undefined);
+    const release = vi.fn(async () => undefined);
+    const { logs, fakeTimers, shutdown } = makeHarness({
+      stop: () => stopDeferred.promise,
+      closeApplication,
+      release,
+    });
     shutdown.startupSettled();
     const done = shutdown.request("SIGTERM");
 
@@ -277,6 +269,8 @@ describe("worker-shutdown constants and synchronous latch", () => {
     stopDeferred.resolve();
     await done;
 
+    expect(closeApplication).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
     expect(logs.shutdownLines().map((l) => l["msg"])).toEqual([
       "worker shutdown started",
       "worker shutdown timed out",

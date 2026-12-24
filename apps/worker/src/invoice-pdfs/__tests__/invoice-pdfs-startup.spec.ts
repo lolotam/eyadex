@@ -58,6 +58,7 @@ describe("createInvoicePdfRuntime startup races and teardown", () => {
 
     openDeferred.resolve(resources);
     await Promise.allSettled([startPromise, stopPromise]);
+    expect(resources.close).toHaveBeenCalledTimes(1);
     await runtime.close();
 
     expect(harness.pending()).toEqual([]);

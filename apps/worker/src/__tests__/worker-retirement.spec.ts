@@ -1,3 +1,4 @@
+import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -5,7 +6,7 @@ import {
   SHUTDOWN_TIMEOUT_MS,
   SHUTDOWN_WATCHDOG_MS,
 } from "../shared/worker-shutdown.ts";
-import { createWorker } from "../worker.ts";
+import { createWorker, createWorkerOwnership } from "../worker.ts";
 import {
   createDeferred,
   createFakeShutdownTimers,
@@ -186,5 +187,33 @@ describe("worker retirement and SIGTERM races", () => {
     const app = await createWorker({ shutdown }, logs.logger);
     await (app.close as (signal?: string) => Promise<void>)("SIGTERM");
     expect(request).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("createWorkerOwnership invokes Nest rawClose and runs Fastify onClose hook on app.close()", async () => {
+    const logs = createWorkerLogCapture();
+    const ownership = createWorkerOwnership();
+    const ref: { worker?: NestFastifyApplication } = {};
+    const shutdown = ownership.supervise({
+      logger: logs.logger,
+      policy: {
+        drainMs: SHUTDOWN_TIMEOUT_MS,
+        watchdogMs: SHUTDOWN_WATCHDOG_MS,
+        useProcessExit: false,
+        exit: vi.fn(),
+      },
+      application: () => ref.worker,
+    });
+    const worker = await createWorker({ shutdown }, logs.logger);
+    ref.worker = worker;
+    let onCloseCalls = 0;
+    worker
+      .getHttpAdapter()
+      .getInstance()
+      .addHook("onClose", async () => {
+        onCloseCalls += 1;
+      });
+    shutdown.startupSettled();
+    await worker.close();
+    expect(onCloseCalls).toBe(1);
   });
 });
