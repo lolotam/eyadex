@@ -451,8 +451,10 @@ pre-existing cross-domain files in `apps/worker/src/shared/` (`s3-pdf-blobs.ts`,
      `WorkerStopTrigger = "SIGTERM" | "SIGINT" | "app.close()" | "retire" | "startup"`,
      `WorkerExitPolicy { readonly drainMs: number; readonly watchdogMs: number; readonly useProcessExit: boolean; readonly exit: (code: 0 | 1) => void; }`,
      `WorkerShutdown { readonly signal: AbortSignal; readonly stopping: boolean; readonly retired: boolean; install(): void; retire(): void; request(trigger: WorkerStopTrigger): Promise<void>; startupSettled(): void; }`,
-     and `createWorkerShutdown(deps)` where `deps` accepts
-     `{ readonly logger: Logger; readonly policy: WorkerExitPolicy; readonly stop: () => Promise<void>; readonly release: () => Promise<void>; readonly closeApplication: () => Promise<void>; readonly onUncleanShutdown?: (signal: string) => void; readonly timers?: ... }`
+     Export `WorkerShutdownTimerHandle { unref?(): unknown }` and
+     `WorkerShutdownTimers { setTimeout(callback: () => void, ms: number): WorkerShutdownTimerHandle; clearTimeout(handle: WorkerShutdownTimerHandle): void; now(): number; }`.
+     `createWorkerShutdown(deps)` accepts
+     `{ readonly logger: Logger; readonly policy: WorkerExitPolicy; readonly stop: () => Promise<void>; readonly release: () => Promise<void>; readonly closeApplication: () => Promise<void>; readonly onUncleanShutdown?: (signal: string) => void; readonly timers?: WorkerShutdownTimers }`
      (optional injectable timers/clock for deterministic boundary tests at `29_999/30_000`,
      `44_999/45_000`, `74_999/75_000`, `89_999/90_000`).
    - Persistent `process.on("SIGTERM" | "SIGINT")` installed once and removed on completion; NEVER
@@ -460,14 +462,16 @@ pre-existing cross-domain files in `apps/worker/src/shared/` (`s3-pdf-blobs.ts`,
    - First `request(trigger)` or `retire()` synchronously (before first `await`): sets
      `stopping = true`, reserves the memoized shutdown promise, sets `retired = true` if
      `trigger === "retire"` (even if a signal already started shutdown), arms ONE referenced watchdog
-     (`setTimeout` without `.unref()`) that does NOT reset on subsequent signals, logs
-     `"worker shutdown started"` once (`{ signal: trigger }`), aborts `shutdown.signal`, and invokes
-     `stop()` synchronously (catching sync throws).
-   - Drain sequence: awaits startup gate (`startupSettled()`) + `stop()` via `Promise.allSettled`,
-     calls `closeApplication()` once (waiting for in-flight HTTP requests before releasing pools),
-     runs `release()` settling all handles, tracks `failed = true` on any rejection/sync throw,
-     enforces `drainMs` (`"worker shutdown timed out"` at `error` level without releasing pools
-     early while work is draining).
+     (`watchdogMs`, `setTimeout` without `.unref()`, covering stuck startup AND entire shutdown,
+     logging `"worker shutdown timed out"` at `fatal` level `60` + `exit(1)` once) that does NOT
+     reset on subsequent signals, logs `"worker shutdown started"` once (`{ signal: trigger }`),
+     aborts `shutdown.signal`, and invokes `stop()` synchronously (catching sync throws).
+   - Drain sequence: awaits startup gate (`startupSettled()`), then arms the drain timer (`drainMs`,
+     bounding `stop` + `closeApplication` + `release`, logging `"worker shutdown timed out"` at
+     `error` level `50` + `onUncleanShutdown?.(trigger)` + `exit(1)` once without releasing pools
+     early while work is draining), awaits `stop()` via `Promise.allSettled`, calls
+     `closeApplication()` once (waiting for in-flight HTTP requests before releasing pools), runs
+     `release()` settling all handles, and tracks `failed = true` on any rejection/sync throw.
    - Exit rules (`useProcessExit: true`): clean `SIGTERM`/`SIGINT` (or signal-only startup abort
      with clean release) → `exit(0)`; `retire()` (alone, before signal, or mid-signal-drain) →
      `exit(1)`; startup failure, drain/release failure, or drain/watchdog timeout → `exit(1)`.
@@ -481,7 +485,8 @@ pre-existing cross-domain files in `apps/worker/src/shared/` (`s3-pdf-blobs.ts`,
 
 5. **`shared/start-worker.ts`**
    - Export `WorkerLoop`, `PreparedWorkerRuntime`, `ExistingWorkerRuntime`, and
-     `startWorker(deps)` with pure generic interfaces (zero business-area imports).
+     `startWorker(deps)` with pure generic interfaces (zero business-area imports), where `deps` is
+     `{ readonly shutdown: WorkerShutdown; readonly runtime: Pick<PreparedWorkerRuntime, "start" | "activate"> | null; readonly exportsRuntime?: Pick<ExistingWorkerRuntime, "start" | "stop"> | null; readonly listen: () => Promise<unknown>; readonly loops: readonly WorkerLoop[]; readonly logger: Logger; }`.
    - Checks `shutdown.signal.throwIfAborted()` before and after every `await` and before every
      synchronous `start()`: `await runtime?.start(shutdown.signal)` → `await exportsRuntime?.start()`
      (on abort during `exportsRuntime.start()`, call `exportsRuntime.stop()` and wait for both before
@@ -499,7 +504,7 @@ pre-existing cross-domain files in `apps/worker/src/shared/` (`s3-pdf-blobs.ts`,
      mutating `app.close = ...`). When `deps.shutdown` is omitted, creates a local non-exiting
      `WorkerShutdown` preserving `worker.spec.ts` logs and `onUncleanShutdown(signal)`.
    - `main.ts` (`<= 300` lines): exports
-     `bootWorker(env, options?: { readonly useProcessExit?: boolean; readonly exit?: (code: 0 | 1) => void; readonly port?: number; })`;
+     `bootWorker(env, options?: { readonly useProcessExit?: boolean; readonly exit?: (code: 0 | 1) => void; readonly port?: number; }): Promise<NestFastifyApplication>`;
      auto-boots only when invoked as main entrypoint; registers progressive ownership so partial init
      failures never leak pools; installs `shutdown` before first `await`; adds
      `...(pdf === null ? {} : { invoicePdf: pdf.readiness })` to `readiness`; picks `30_000/45_000`
