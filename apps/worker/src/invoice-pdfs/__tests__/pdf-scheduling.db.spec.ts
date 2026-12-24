@@ -14,6 +14,7 @@ import {
   createDeferred,
   createFakeRenderer,
   createLogCapture,
+  createScopedClinicFinder,
   makeJobResult,
 } from "./pdf-schedule-fixtures.ts";
 
@@ -151,7 +152,10 @@ describe("pdf-scheduling.db", () => {
       SeededClinic,
     ];
 
-    const finder = new PgPdfClinicFinder(platform);
+    const finder = createScopedClinicFinder(
+      new PgPdfClinicFinder(platform),
+      new Set(seeded.map((c) => c.clinicId)),
+    );
     const baseStore = new PgPdfJobStore(app, ids, RENDERER_REV);
     const eligibility = new PgPdfClinicEligibility(app);
     const capture = createLogCapture();
