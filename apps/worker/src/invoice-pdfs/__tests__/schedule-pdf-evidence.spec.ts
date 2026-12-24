@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { PDF_EVIDENCE_LANES } from "../pdf-evidence-lane.ts";
+import {
+  concludeEvidenceLaneCycle,
+  createPdfEvidenceLane,
+  PDF_EVIDENCE_LANES,
+} from "../pdf-evidence-lane.ts";
 import {
   PDF_EVIDENCE_INTERVAL_MS,
   PDF_EVIDENCE_VISIT_MS,
@@ -36,21 +40,22 @@ const SWEEP_KEYS = [
   "markersMoved",
 ] as const;
 const SCAN_KEYS = ["found", "markersRestored", ...SWEEP_KEYS.slice(1)] as const;
-const emptySweepPage = (overrides: Partial<PdfSweepPage> = {}): PdfSweepPage => ({
+const emptySweepPage = (o: Partial<PdfSweepPage> = {}): PdfSweepPage => ({
   listed: 0,
   more: false,
   report: zeroReport(SWEEP_KEYS),
-  ...overrides,
+  ...o,
 });
-const emptyScanPage = (overrides: Partial<PdfScanPage> = {}): PdfScanPage => ({
+const emptyScanPage = (o: Partial<PdfScanPage> = {}): PdfScanPage => ({
   listed: 0,
   more: false,
   report: zeroReport(SCAN_KEYS),
-  ...overrides,
+  ...o,
 });
+const zeroProbe = async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: 0 });
 const emptyProbes = (): PdfEvidenceProbeStore => ({
   overview: vi.fn(async () => ({ unproven: 0, oldestUnprovenAt: null })),
-  probe: vi.fn(async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: 0 })),
+  probe: vi.fn(zeroProbe),
 });
 
 function setup(opts: {
@@ -76,6 +81,13 @@ function setup(opts: {
   return { clock, timers, capture, scheduler };
 }
 
+async function fire(timers: ReturnType<typeof createFakeTimers>, n: number) {
+  for (let i = 0; i < n; i += 1) {
+    timers.fireNext();
+    await flushMicrotasks();
+  }
+}
+
 describe("schedule-pdf-evidence", () => {
   it("visits all 10 lanes in fixed round-robin order and sleeps minDueAt rounded up", async () => {
     const order: string[] = [];
@@ -93,26 +105,19 @@ describe("schedule-pdf-evidence", () => {
       probes: {
         overview: vi.fn(async () => {
           order.push("probe");
+          clock.advance(0.4);
           return { unproven: 0, oldestUnprovenAt: null };
         }),
-        probe: vi.fn(async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: 0 })),
+        probe: vi.fn(zeroProbe),
       },
     });
-
     scheduler.start();
-    for (let i = 0; i < 20; i += 1) {
-      timers.fireNext();
-      await flushMicrotasks();
-    }
+    await fire(timers, 20);
     expect(order).toEqual(PDF_EVIDENCE_LANES);
-    expect(
-      capture
-        .lines()
-        .filter(
-          (l) =>
-            l["msg"] === "invoice pdf sweep completed" || l["msg"] === "invoice pdf scan completed",
-        ),
-    ).toHaveLength(0);
+    const done = capture
+      .lines()
+      .filter((l) => /invoice pdf (sweep|scan) completed/.test(String(l["msg"])));
+    expect(done).toHaveLength(0);
     const pending = timers.pending();
     expect(pending).toHaveLength(1);
     const expectedMinDueAt = 1000.2 + PDF_EVIDENCE_INTERVAL_MS;
@@ -139,10 +144,7 @@ describe("schedule-pdf-evidence", () => {
     });
 
     scheduler.start();
-    for (let i = 0; i < 22; i += 1) {
-      timers.fireNext();
-      await flushMicrotasks();
-    }
+    await fire(timers, 22);
     expect(expiryCalls).toBe(2);
     const pending = timers.pending();
     expect(pending).toHaveLength(1);
@@ -164,10 +166,7 @@ describe("schedule-pdf-evidence", () => {
           : emptySweepPage(),
     });
     sf.scheduler.start();
-    for (let i = 0; i < 20; i += 1) {
-      sf.timers.fireNext();
-      await flushMicrotasks();
-    }
+    await fire(sf.timers, 20);
     expect(sf.timers.pending()[0]?.delayMs).toBeGreaterThanOrEqual(
       PDF_EVIDENCE_INTERVAL_MS - 1_000,
     );
@@ -199,13 +198,14 @@ describe("schedule-pdf-evidence", () => {
     });
 
     scheduler.start();
-    for (let i = 0; i < 20; i += 1) {
-      timers.fireNext();
-      await flushMicrotasks();
-    }
+    await fire(timers, 20);
     expect(probeCalls).toBe(1);
     expect(capture.lines().find((l) => l["msg"] === "invoice pdf probe completed")).toBeDefined();
     await scheduler.stop();
+    const probeLane = createPdfEvidenceLane("probe", createFakeFinder([]), 0);
+    probeLane.succeeded = 1;
+    concludeEvidenceLaneCycle(probeLane, PDF_PROBE_INTERVAL_MS + 5_000);
+    expect(probeLane.dueAt).toBe(PDF_PROBE_INTERVAL_MS + 5_000);
   });
 
   it("keeps independent cursors and backs off only the failing lane on finder.page errors", async () => {

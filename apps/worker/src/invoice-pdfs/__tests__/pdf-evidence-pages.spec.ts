@@ -190,6 +190,23 @@ describe("pdf-evidence-pages", () => {
     expect(page.report.storeFailed).toBe(1);
     expect(cleanup.advanceUpload).toHaveBeenCalledTimes(1);
     expect(cleanup.rescheduleDeletion).toHaveBeenCalledWith(clinicId, u1, 60_000);
+
+    const [j1, j2] = [randomUUID(), randomUUID()];
+    const jobsCleanup = fakeCleanup({
+      dueJobs: vi.fn(async () => [j1, j2]),
+      jobUploads: vi.fn(async () => [u1]),
+      advanceUpload: vi.fn(async () => ({
+        kind: "deleting" as const,
+        jobId: j1,
+        storageKey: pdfStorageKey(clinicId, j1, u1),
+        began: true,
+      })),
+    });
+    const sweep = createPdfEvidenceSweep({ expiry: fakeExpiry(), cleanup: jobsCleanup, blobs });
+    const jobsPage = await sweep.sweepPage(clinicId, "jobs", new AbortController().signal);
+    expect(jobsPage.listed).toBe(2);
+    expect(jobsPage.report.storeFailed).toBe(1);
+    expect(jobsCleanup.jobUploads).toHaveBeenCalledTimes(1);
   });
 
   it("rethrows non-PdfCauseError (DB, TypeError, RangeError) instead of counting storeFailed", async () => {
