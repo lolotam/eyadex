@@ -9,6 +9,7 @@ import {
   PDF_POLL_BUSY_MS,
   PDF_POLL_IDLE_MS,
   PDF_POLL_MAX_VISITS,
+  pdfBackoffMs,
 } from "./pdf-schedule-policy.ts";
 import type { PdfClinicFinder } from "./ports/pdf-clinic-finder.ts";
 import type { PdfJobStore } from "./ports/pdf-job-store.ts";
@@ -76,6 +77,9 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
   let workRan = false;
   let failedVisits = 0;
   let succeededVisits = 0;
+  // All-failed cycles and page reads in a row. The loop's own failure count resets whenever a turn
+  // yields its budget, so a cycle that spans several turns escalates only through this one.
+  let consecutiveFailedCycles = 0;
 
   const elapsedMs = (startedAt: number): number =>
     Math.floor(Math.max(0, monotonicNow() - startedAt));
@@ -93,7 +97,9 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
         // The cursor keeps its place, so the next turn asks for the same page again.
         if (signal.aborted) return STOP;
         pdfLogFailure(logger, "invoice pdf poll failed", error);
-        return { kind: "backoff" };
+        // A failed page read waits like a failed cycle, on the same growing backoff.
+        consecutiveFailedCycles += 1;
+        return { kind: "sleep", delayMs: pdfBackoffMs(consecutiveFailedCycles) };
       }
       if (position.kind === "wrapped") return concludeCycle();
       const settled = await settleClinic(position.clinicId, signal);
@@ -130,6 +136,7 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
       logJobResult(execution.result, execution.durationMs);
       workRan = true;
       succeededVisits += 1;
+      consecutiveFailedCycles = 0;
       if (execution.result.spoolLeftBehind) {
         // Containment: new work stops, yet a document outcome already decided is not rewritten.
         pdfLog(logger, "invoice pdf spool cleanup failed", { spoolLeftBehind: true });
@@ -141,6 +148,7 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
       }
     } else if (visit.answer === "empty") {
       succeededVisits += 1;
+      consecutiveFailedCycles = 0;
     }
 
     // Observed on every path, after a success, a throw or a concurrent stop.
@@ -209,8 +217,13 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
     workRan = false;
     failedVisits = 0;
     succeededVisits = 0;
-    // Every visit failed: the database is the suspect, so retry later instead of spinning.
-    if (allFailed) return { kind: "backoff" };
+    // Every visit failed: the database is the suspect. One backoff grows from cycle to cycle,
+    // whether a cycle ends inside this turn or across several that only yielded their budget.
+    if (allFailed) {
+      consecutiveFailedCycles += 1;
+      return { kind: "sleep", delayMs: pdfBackoffMs(consecutiveFailedCycles) };
+    }
+    consecutiveFailedCycles = 0;
     // Work was found in this cycle, so there may be more: go around again at once.
     if (ran) return CONTINUE;
     return { kind: "sleep", delayMs: PDF_POLL_IDLE_MS };

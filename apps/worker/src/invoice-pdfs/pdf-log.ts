@@ -195,7 +195,12 @@ function emit(
   const { values, capped } = project(fields);
   if (failure !== undefined) {
     values["code"] = failure.code;
-    if (failure.logCode !== null) values["logCode"] = failure.logCode;
+    if (failure.logCode !== null) {
+      values["logCode"] = failure.logCode;
+    } else {
+      // The classification owns the pair: a caller's logCode never outlives the code it came with.
+      delete values["logCode"];
+    }
   }
   values["capped"] = capped;
   try {

@@ -106,6 +106,8 @@ class ScheduledPdfLoop implements PdfLoop {
   stop(): Promise<void> {
     this.#stopped = true;
     this.#cancel?.();
+    // Released at once: a repeated stop() neither keeps the closure nor runs it a second time.
+    this.#cancel = undefined;
     // The active turn sees its signal stopped and fences what it holds; nothing new ever starts.
     this.#controller?.abort(new PdfCauseError("pdf_lease_aborted"));
     return (this.#drain ??= this.#settled);

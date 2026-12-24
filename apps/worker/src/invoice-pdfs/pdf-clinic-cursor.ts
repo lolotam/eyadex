@@ -20,6 +20,8 @@ export class PdfClinicCursor {
   /** الصفحة قصيرة (أقل من الحدّ)، يعني القائمة خلصت بعدها: الخطوة الجاية لفّة مش قراءة. */
   #lastPage = false;
   #fetching = false;
+  /** `next()` سلّم عيادة و`advance()` لسه ما حسبهاش زيارة. */
+  #pending = false;
 
   /**
    * @param finder دليل العيادات؛ بيتنادى لصفحة واحدة في كل مرة
@@ -33,24 +35,25 @@ export class PdfClinicCursor {
    * قراءة بتتكرار. الصفحة القصيرة بتلُفّ من غير قراءة زيادة، والفاضية من الأول بتلُفّ مرّة
    * واحدة والنداء اللي بعده بس هو اللي يقرا تاني.
    *
-   * @param signal إيقاف الحلقة؛ بيتفحص قبل القراءة وبعدها وقبل ردّ عيادة معشّقة
+   * @param signal إيقاف الحلقة؛ بيتفحص قبل أي ردّ (عيادة معشّقة، لفّة، أو قراءة) وبعد القراءة
    * @returns العيادة المعشّقة، أو `wrapped` مرّة واحدة في آخر القائمة
    * @throws Error برمز `pdf_cursor_busy` لو قراءة صفحة لسه شغّالة
    * @throws سبب الإشارة لو واقفة، وخطأ الدليل كما هو (ومكانه بيفضل محفوظ)
    */
   async next(signal: AbortSignal): Promise<PdfCursorResult> {
     if (this.#fetching) throw new Error("pdf_cursor_busy");
+    // One gate in front of every answer: a stopped loop takes no clinic and consumes no wrap.
+    signal.throwIfAborted();
     const buffered = this.#page[this.#index];
     if (buffered !== undefined) {
-      // Answered without being consumed: the last gate before the caller acts on this clinic.
-      signal.throwIfAborted();
+      this.#pending = true;
       return { kind: "clinic", clinicId: buffered };
     }
     if (this.#lastPage) return this.#wrap();
-    signal.throwIfAborted();
     const page = await this.#fetch();
     // Kept even when the wait was stopped: the next live call resumes from it without a second read.
     this.#commit(page);
+    // After the commit, so a stopped read is kept but hands out nothing `advance()` may count.
     signal.throwIfAborted();
     return this.#peek();
   }
@@ -59,12 +62,15 @@ export class PdfClinicCursor {
    * بيثبّت زيارة العيادة المعشّقة ويحرّك مفتاح الصفحة عليها؛ ما بيقرا صفحة ولا بيرجع حاجة.
    *
    * @throws Error برمز `pdf_cursor_busy` لو قراءة صفحة لسه شغّالة
-   * @throws Error برمز `pdf_cursor_no_clinic` لو مفيش عيادة معشّقة
+   * @throws Error برمز `pdf_cursor_no_clinic` لو مفيش عيادة معشّقة، ولو الصفحة فيها معرّفات تانية
    */
   advance(): void {
     if (this.#fetching) throw new Error("pdf_cursor_busy");
     const clinicId = this.#page[this.#index];
-    if (clinicId === undefined) throw new Error("pdf_cursor_no_clinic");
+    // Only what `next()` last handed out is a visit: a second advance, or one after a stopped
+    // read, names no clinic although the buffer still holds one.
+    if (!this.#pending || clinicId === undefined) throw new Error("pdf_cursor_no_clinic");
+    this.#pending = false;
     this.#after = clinicId;
     this.#index += 1;
   }
@@ -87,7 +93,9 @@ export class PdfClinicCursor {
 
   #peek(): PdfCursorResult {
     const clinicId = this.#page[this.#index];
-    return clinicId === undefined ? this.#wrap() : { kind: "clinic", clinicId };
+    if (clinicId === undefined) return this.#wrap();
+    this.#pending = true;
+    return { kind: "clinic", clinicId };
   }
 
   /** لفّة واحدة: المؤشّر بيرجع للصفحة الأولى، والنداء اللي بعده بس هو اللي بيقراها. */
@@ -96,6 +104,7 @@ export class PdfClinicCursor {
     this.#page = [];
     this.#index = 0;
     this.#lastPage = false;
+    this.#pending = false;
     return { kind: "wrapped" };
   }
 }
