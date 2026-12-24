@@ -98,7 +98,7 @@ docker exec "$PG" sh -c "cd /tmp/eyadex-db-$SHA && PGUSER=eyadex PGDATABASE=eyad
 docker exec "$PG" sh -c "cd /tmp/eyadex-db-$SHA && for f in tests/*.sql; do echo \$f; PGUSER=eyadex PGDATABASE=eyadex psql -v ON_ERROR_STOP=1 -q -f \$f >/dev/null || exit 1; done"
 ```
 
-On a fresh database every file is pending; afterwards `--status` shows none pending and every
+On a fresh database every file is pending; afterwards `--status` shows none pending and every A production run follows [the lock window plan](production-migration-lock-plan.md): rehearsal, backup with a restore receipt, bounded lock waits.
 `tests/*.sql` passes (they roll back). On a later promotion, take `pg_dump -Fc` and
 `pg_dumpall --roles-only` first, exactly like production.
 
