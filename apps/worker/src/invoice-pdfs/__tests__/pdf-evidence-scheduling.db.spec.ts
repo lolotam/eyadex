@@ -20,7 +20,11 @@ import { createPdfEvidenceScheduler } from "../schedule-pdf-evidence.ts";
 import { createPdfEvidenceSweep } from "../sweep-pdf-evidence.ts";
 import { owner } from "./pdf-job-fixtures.ts";
 import { testDbUrls } from "./pdf-runtime-fixtures.ts";
-import { createDeferred, createLogCapture } from "./pdf-schedule-fixtures.ts";
+import {
+  createDeferred,
+  createLogCapture,
+  createScopedClinicFinder,
+} from "./pdf-schedule-fixtures.ts";
 
 const ids = { newId: randomUUID };
 const slugPrefix = `p4b3d2b-${randomUUID().slice(0, 8)}`;
@@ -154,28 +158,16 @@ async function withTimeout<T>(promise: Promise<T>, label: string, ms = 15_000): 
 
 beforeAll(() => {
   const urls = testDbUrls();
+  const base = { transactionTimeoutMs: 4_000, connectTimeoutSeconds: 2 };
   platform = createDatabase({
     url: urls.platform,
     role: "eyadex_platform",
     ids,
     maxConnections: 2,
-    transactionTimeoutMs: 4_000,
-    connectTimeoutSeconds: 2,
+    ...base,
   });
-  app = createDatabase({
-    url: urls.app,
-    role: "eyadex_app",
-    ids,
-    maxConnections: 4,
-    transactionTimeoutMs: 4_000,
-    connectTimeoutSeconds: 2,
-  });
-  outbox = createDispatcherOutbox({
-    url: urls.dispatcher,
-    maxConnections: 2,
-    transactionTimeoutMs: 4_000,
-    connectTimeoutSeconds: 2,
-  });
+  app = createDatabase({ url: urls.app, role: "eyadex_app", ids, maxConnections: 4, ...base });
+  outbox = createDispatcherOutbox({ url: urls.dispatcher, maxConnections: 2, ...base });
 });
 
 afterAll(async () => {
@@ -189,7 +181,10 @@ afterAll(async () => {
 describe("pdf-evidence-scheduling.db", () => {
   it("runs real sweepPage, scanPage (markerlessJobs repair), probes, purge, and isolates tenants across active and suspended clinics", async () => {
     const fixture = seedFixture();
-    const finder = new PgPdfClinicFinder(platform);
+    const finder = createScopedClinicFinder(
+      new PgPdfClinicFinder(platform),
+      new Set([fixture.clinicId, fixture.otherClinicId, fixture.suspendedClinicId]),
+    );
     const cleanup = new PgPdfCleanupStore(app);
     const expiry = new PgPdfExpiryStore(app);
     const scans = new PgPdfScanStore(app);
@@ -210,8 +205,10 @@ describe("pdf-evidence-scheduling.db", () => {
     });
     expect(leaked).toBe(0);
 
+    const hasMsg = (c: typeof capture, msg: string) => c.lines().some((l) => l["msg"] === msg);
     const capture = createLogCapture();
     const probeDone = createDeferred<void>();
+    let probeSettled = false;
     const scheduler = createPdfEvidenceScheduler({
       finder,
       sweep,
@@ -222,11 +219,11 @@ describe("pdf-evidence-scheduling.db", () => {
       wallNow: () => Date.now(),
       timers: {
         after(delayMs: number, run: () => void) {
-          if (
-            delayMs !== PDF_EVIDENCE_VISIT_MS &&
-            capture.lines().some((l) => l["msg"] === "invoice pdf probe completed")
-          ) {
+          if (probeSettled) return () => undefined;
+          if (delayMs !== PDF_EVIDENCE_VISIT_MS && hasMsg(capture, "invoice pdf probe completed")) {
+            probeSettled = true;
             probeDone.resolve();
+            return () => undefined;
           }
           const handle = setTimeout(run, delayMs === PDF_EVIDENCE_VISIT_MS ? delayMs : 0);
           return () => clearTimeout(handle);
@@ -259,6 +256,7 @@ describe("pdf-evidence-scheduling.db", () => {
 
     const purgeCapture = createLogCapture();
     const purgeDone = createDeferred<void>();
+    let purgeSettled = false;
     const purger = createPdfEvidencePurger({
       finder,
       outbox,
@@ -266,8 +264,11 @@ describe("pdf-evidence-scheduling.db", () => {
       monotonicNow: () => performance.now(),
       timers: {
         after(_delayMs: number, run: () => void) {
+          if (purgeSettled) return () => undefined;
           if (purgeCapture.lines().some((l) => l["msg"] === "invoice pdf purge completed")) {
+            purgeSettled = true;
             purgeDone.resolve();
+            return () => undefined;
           }
           const handle = setTimeout(run, 0);
           return () => clearTimeout(handle);

@@ -10,7 +10,7 @@ export type PdfTestLogger = ReturnType<typeof createLogger>;
 import { WORKER_LOG_EVENTS } from "../../shared/log-events.ts";
 import type { PdfJobResult } from "../execute-pdf-job.ts";
 import type { PdfTimers } from "../pdf-loop.ts";
-import type { PdfClinicFinder } from "../ports/pdf-clinic-finder.ts";
+import { PDF_CLINIC_PAGE_MAX, type PdfClinicFinder } from "../ports/pdf-clinic-finder.ts";
 import type { LeasedPdfJob, PdfJobStore } from "../ports/pdf-job-store.ts";
 import type { PdfModelRenderer } from "../ports/pdf-model-renderer.ts";
 
@@ -164,6 +164,30 @@ export function createLogCapture(): LogCapture {
 
 export function makeClinicIds(count: number): string[] {
   return Array.from({ length: count }, () => randomUUID()).sort();
+}
+
+export function createScopedClinicFinder(
+  rawFinder: PdfClinicFinder,
+  allowedIds: ReadonlySet<string>,
+): PdfClinicFinder {
+  return {
+    async page(after: string | null, limit: number): Promise<readonly string[]> {
+      const collected: string[] = [];
+      let cursor = after;
+      while (collected.length < limit) {
+        const batch = await rawFinder.page(cursor, PDF_CLINIC_PAGE_MAX);
+        for (const id of batch) {
+          if (allowedIds.has(id)) {
+            collected.push(id);
+            if (collected.length >= limit) break;
+          }
+        }
+        if (batch.length < PDF_CLINIC_PAGE_MAX) break;
+        cursor = batch[batch.length - 1] ?? null;
+      }
+      return collected;
+    },
+  };
 }
 
 export function createFakeFinder(
