@@ -75,6 +75,8 @@ export async function visitPdfJob(
   for (const uploadId of uploads) {
     if (await visitPdfUpload(deps, clinicId, uploadId, delays, counts, signal)) return true;
   }
+  // The last upload's own check can be stale by now: a stop that arrived after it starts no new write.
+  assertPdfVisitNotAborted(signal);
   const settled = await deps.cleanup.settleJob(clinicId, jobId);
   assertPdfVisitNotAborted(signal);
   if (settled.kind === "settled") {
