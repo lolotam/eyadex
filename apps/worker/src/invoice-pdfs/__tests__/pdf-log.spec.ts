@@ -165,6 +165,20 @@ describe("pdfLog and pdfLogFailure", () => {
     ]);
   });
 
+  it("overwrites incoming code and clears incoming logCode when pdfFailureFromError maps logCode to null", () => {
+    const capture = createLogCapture();
+    pdfLogFailure(
+      capture.logger,
+      "invoice pdf job failed",
+      new PdfCauseError("pdf_db_unavailable"),
+      { code: "render_timeout", logCode: "pdf_store_rejected" } as never,
+    );
+
+    const invoicePdf = capture.lines()[0]?.["invoicePdf"] as Record<string, unknown>;
+    expect(invoicePdf["code"]).toBe("db_unavailable");
+    expect("logCode" in invoicePdf).toBe(false);
+  });
+
   it("throws TypeError('invalid_pdf_log_event') on an unknown runtime event without logging it", () => {
     const capture = createLogCapture();
     expect(() => pdfLog(capture.logger, "unknown secret event text" as PdfLogEvent)).toThrow(

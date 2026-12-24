@@ -93,7 +93,7 @@ describe("PdfClinicCursor", () => {
   });
 
   it("throws Error('pdf_cursor_no_clinic') when advance() is called with no pending clinic", async () => {
-    const clinics = makeClinicIds(1);
+    const clinics = makeClinicIds(2);
     const finder = createFakeFinder(clinics);
     const cursor = new PdfClinicCursor(finder);
     const signal = new AbortController().signal;
@@ -104,6 +104,8 @@ describe("PdfClinicCursor", () => {
     cursor.advance();
     expect(() => cursor.advance()).toThrow("pdf_cursor_no_clinic");
 
+    expect(await cursor.next(signal)).toEqual({ kind: "clinic", clinicId: clinics[1] });
+    cursor.advance();
     expect(await cursor.next(signal)).toEqual({ kind: "wrapped" });
     expect(() => cursor.advance()).toThrow("pdf_cursor_no_clinic");
   });
@@ -212,6 +214,7 @@ describe("PdfClinicCursor", () => {
     during.abort(duringReason);
     pending.resolve(clinics);
     await expect(fetchPromise).rejects.toBe(duringReason);
+    expect(() => cursor.advance()).toThrow("pdf_cursor_no_clinic");
 
     const abortedBuffered = new AbortController();
     const bufferedReason = new Error("abort_buffered");
@@ -220,6 +223,27 @@ describe("PdfClinicCursor", () => {
 
     const liveSignal = new AbortController().signal;
     expect(await cursor.next(liveSignal)).toEqual({ kind: "clinic", clinicId: clinics[0] });
+    expect(finder.page).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks signal.throwIfAborted() before consuming a short-page wrap boundary", async () => {
+    const clinics = makeClinicIds(2);
+    const finder = createFakeFinder(clinics);
+    const cursor = new PdfClinicCursor(finder);
+    const liveSignal = new AbortController().signal;
+
+    for (const id of clinics) {
+      expect(await cursor.next(liveSignal)).toEqual({ kind: "clinic", clinicId: id });
+      cursor.advance();
+    }
+
+    const abortedAtWrap = new AbortController();
+    const wrapReason = new Error("abort_at_wrap");
+    abortedAtWrap.abort(wrapReason);
+    await expect(cursor.next(abortedAtWrap.signal)).rejects.toBe(wrapReason);
+    expect(finder.page).toHaveBeenCalledTimes(1);
+
+    expect(await cursor.next(liveSignal)).toEqual({ kind: "wrapped" });
     expect(finder.page).toHaveBeenCalledTimes(1);
   });
 });

@@ -69,9 +69,7 @@ describe("createPdfJobPoller", () => {
         return makeJobResult({ outcome: "published" });
       }),
     });
-
     await runTick(ctx);
-
     expect(ctx.store.claimNext).toHaveBeenCalledTimes(1);
     expect(ctx.execute).toHaveBeenCalledTimes(1);
     expect(ctx.harness.delays).toEqual([0, 10]);
@@ -99,13 +97,10 @@ describe("createPdfJobPoller", () => {
         return { kind: "empty" };
       }),
     });
-
     await runTick(ctx);
     expect(visited).toEqual(clinics.slice(0, 3));
     expect(ctx.harness.delays).toEqual([0, 10]);
-
-    ctx.harness.fireNext();
-    await flushMicrotasks();
+    await runTick(ctx);
     expect(visited[3]).toBe(clinics[3]);
     await ctx.poller.stop();
   });
@@ -120,13 +115,10 @@ describe("createPdfJobPoller", () => {
         return { kind: "empty" };
       }),
     });
-
     await runTick(ctx);
     expect(visited).toHaveLength(100);
     expect(ctx.harness.delays).toEqual([0, 10]);
-
-    ctx.harness.fireNext();
-    await flushMicrotasks();
+    await runTick(ctx);
     expect(visited[100]).toBe(clinics[100]);
     await ctx.poller.stop();
   });
@@ -146,7 +138,6 @@ describe("createPdfJobPoller", () => {
         return makeJobResult({ outcome: "published" });
       }),
     });
-
     await runTick(ctx, 2);
     expect(claimed).toEqual([clinics[0], clinics[26]]);
     await ctx.poller.stop();
@@ -166,16 +157,13 @@ describe("createPdfJobPoller", () => {
       }),
     });
     const waiter = setupPoller({ clinics, renderer });
-
     await runTick(blocker);
     await runTick(waiter);
     expect(waiter.store.claimNext).not.toHaveBeenCalled();
     expect(waiter.harness.pending().some((t) => t.delayMs === 250)).toBe(true);
-
     inFlight.resolve();
     await blocker.poller.stop();
-    waiter.harness.fireNext();
-    await flushMicrotasks();
+    await runTick(waiter);
     expect(waiter.store.claimNext).toHaveBeenNthCalledWith(1, clinics[0]);
     await waiter.poller.stop();
   });
@@ -189,7 +177,6 @@ describe("createPdfJobPoller", () => {
         return { kind: "claimed", job: makeLeasedJob(id) };
       }),
     });
-
     await runTick(ctx);
     expect(ctx.store.claimNext).toHaveBeenCalledTimes(2);
     expect(ctx.capture.lines().map((l) => l["msg"])).toEqual([
@@ -208,26 +195,22 @@ describe("createPdfJobPoller", () => {
         throw new Error("raw_execute_boom");
       }),
     });
-
     await runTick(ctx);
     expect(ctx.store.claimNext).toHaveBeenCalledTimes(1);
     expect(ctx.capture.raw()).not.toContain("raw_execute_boom");
     expect(ctx.capture.lines()[0]?.["msg"]).toBe("invoice pdf job failed");
     expect(ctx.harness.delays).toEqual([0, 10]);
-
-    ctx.harness.fireNext();
-    await flushMicrotasks();
+    await runTick(ctx);
     expect(ctx.store.claimNext).toHaveBeenLastCalledWith(clinics[1]);
     await ctx.poller.stop();
   });
 
   it("backs off on finder.page throw, handles wrapped idle/all-failed/worked, and alerts on uploadLeftUnresolved", async () => {
     const clinics = makeClinicIds(2);
-    const failFinder = setupPoller({
-      finder: createFakeFinder(async () => {
-        throw new PdfCauseError("pdf_db_unavailable");
-      }),
-    });
+    const throwDb = async () => {
+      throw new PdfCauseError("pdf_db_unavailable");
+    };
+    const failFinder = setupPoller({ finder: createFakeFinder(throwDb) });
     await runTick(failFinder);
     expect(failFinder.harness.delays).toEqual([0, 1_000]);
     expect(failFinder.capture.lines()[0]?.["msg"]).toBe("invoice pdf poll failed");
@@ -238,12 +221,7 @@ describe("createPdfJobPoller", () => {
     expect(idle.harness.delays).toEqual([0, 2_000]);
     await idle.poller.stop();
 
-    const failAll = setupPoller({
-      clinics,
-      store: createFakeJobStore(async () => {
-        throw new PdfCauseError("pdf_db_unavailable");
-      }),
-    });
+    const failAll = setupPoller({ clinics, store: createFakeJobStore(throwDb) });
     await runTick(failAll);
     expect(failAll.harness.delays).toEqual([0, 1_000]);
     await failAll.poller.stop();
@@ -283,5 +261,26 @@ describe("createPdfJobPoller", () => {
       "invoice pdf evidence alert",
     ]);
     await alert.poller.stop();
+  });
+
+  it("escalates backoff across multi-tick all-failed cycles and resets only after a non-failed cycle", async () => {
+    let shouldFail = true;
+    const ctx = setupPoller({
+      clinics: makeClinicIds(101),
+      store: createFakeJobStore(async () => {
+        if (shouldFail) throw new PdfCauseError("pdf_db_unavailable");
+        return { kind: "empty" };
+      }),
+    });
+    await runTick(ctx, 14);
+    expect(ctx.harness.delays).toEqual([
+      0, 10, 1_000, 10, 2_000, 10, 4_000, 10, 8_000, 10, 16_000, 10, 30_000, 10, 30_000,
+    ]);
+    shouldFail = false;
+    await runTick(ctx, 2);
+    shouldFail = true;
+    await runTick(ctx, 2);
+    expect(ctx.harness.delays.slice(-4)).toEqual([10, 2_000, 10, 1_000]);
+    await ctx.poller.stop();
   });
 });
