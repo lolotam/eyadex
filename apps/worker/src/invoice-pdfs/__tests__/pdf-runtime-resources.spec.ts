@@ -255,4 +255,46 @@ describe("openPdfRuntimeResources", () => {
     expect(mid.platform.close).not.toHaveBeenCalled();
     expect(mid.outbox.close).not.toHaveBeenCalled();
   });
+
+  it("propagates pdf_resource_release_failed on close() after settling sync and async failures and memoizes", async () => {
+    const { deps, db, blobs, logos } = buildDeps();
+    let resolveDb!: () => void;
+    let dbSettled = false;
+    blobs.close.mockImplementationOnce(() => {
+      throw new Error("sync-blob-synthetic-secret");
+    });
+    logos.close.mockImplementationOnce(() => Promise.reject(new Error("async-logo-synthetic")));
+    db.close.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDb = () => {
+            dbSettled = true;
+            resolve();
+          };
+        }),
+    );
+
+    const resources = await openPdfRuntimeResources(deps, new AbortController().signal);
+    const first = resources.close();
+    const second = resources.close();
+    expect(second).toBe(first);
+    await Promise.resolve();
+    expect(dbSettled).toBe(false);
+    expect([blobs.close, logos.close, db.close].map((fn) => fn.mock.calls.length)).toEqual([
+      1, 1, 1,
+    ]);
+    resolveDb();
+    let caught: unknown;
+    try {
+      await first;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("pdf_resource_release_failed");
+    expect((caught as { cause?: unknown }).cause).toBeUndefined();
+    expect((caught as { errors?: unknown }).errors).toBeUndefined();
+    expect(dbSettled).toBe(true);
+    await expect(second).rejects.toBe(caught);
+  });
 });

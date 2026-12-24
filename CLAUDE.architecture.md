@@ -105,7 +105,10 @@ re-exports with identical class identity. The worker reads its render inputs in 
 statement as `eyadex_app` in `apps/worker/src/invoice-pdfs/persistence/`. Its adapter in
 `apps/worker/src/invoice-pdfs/rendering/` uses the runtime subpath and the same API-owned
 asset files (ADR-0039). It imports neither the API reader nor `InvoicePdfDocument`.
-Worker registration remains deferred to P4b-3.
+The worker registers it through `apps/worker/src/invoice-pdfs/invoice-pdfs.ts` (open, then activate after
+`listen()`), supervised by `apps/worker/src/shared/worker-shutdown.ts` and `apps/worker/src/shared/start-worker.ts`
+(ADR-0043); it is disabled by default via `INVOICE_PDFS_ENABLED=false`, and while disabled no pool, client,
+timer or readiness entry exists.
 
 ### 2.1 Backend module shape — identical in every module
 
