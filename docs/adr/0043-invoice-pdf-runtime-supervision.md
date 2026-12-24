@@ -17,16 +17,22 @@ prerequisites, clinic discovery, fair multi-cursor scheduling, bounded sanitized
 synchronous shutdown/retirement supervision.
 
 Implementing P4b-3d in one pull request would reach roughly 7,700-8,700 changed lines, exceeding the
-5,000-line ceiling of `CLAUDE.md` §2. It is therefore split into three ordered pull requests before
-any test or code is written:
+5,000-line ceiling of `CLAUDE.md` §2. It was initially split into three ordered pull requests before
+any test or code was written; during the P4b-3d.2 re-check (estimated ~3,850 lines before review
+rounds), PR 2 was split upfront into `2a` and `2b` to keep each pull request comfortably near the
+~3,000-line target:
 
-1. **P4b-3d.1 (PR 1):** configuration, dedicated pool wiring, `pg_catalog` and native prerequisites,
-   `PgPdfClinicFinder`, `.env.example` disabled placeholders and this ADR. Zero worker registration.
-2. **P4b-3d.2 (PR 2):** fair scheduling (`pdf-loop`, `pdf-clinic-cursor`, `pdf-schedule-policy`,
-   `poll-pdf-jobs`, `schedule-pdf-evidence`, `sweepPage`/`scanPage`, `probe-pdf-evidence`,
-   `purge-pdf-evidence`), bounded sanitized diagnostics (`pdf-log`, `log-events.ts`) and volume
-   measurements. Still zero worker registration.
-3. **P4b-3d.3 (PR 3):** lifecycle composition (`invoice-pdfs.ts`), synchronous shutdown supervision
+1. **P4b-3d.1 (PR 1, merged as `e7a8bd57` via #221):** configuration, dedicated pool wiring,
+   `pg_catalog` and native prerequisites, `PgPdfClinicFinder`, `.env.example` disabled placeholders
+   and this ADR. Zero worker registration.
+2. **P4b-3d.2a (PR 2a):** schedule policy (`pdf-schedule-policy.ts`), `PdfClinicCursor`
+   (`pdf-clinic-cursor.ts`), `PdfLoop` (`pdf-loop.ts`), `createPdfJobPoller` (`poll-pdf-jobs.ts`,
+   including retirement and `spoolLeftBehind` containment), and bounded sanitized diagnostics
+   (`pdf-log.ts` and `INVOICE_PDF_LOG_EVENTS` in `shared/log-events.ts`). Zero worker registration.
+3. **P4b-3d.2b (PR 2b):** `sweepPage`/`scanPage`, pre-`settleJob` abort guard,
+   `pdf-evidence-lane.ts`, `schedule-pdf-evidence.ts`, `probe-pdf-evidence.ts`,
+   `purge-pdf-evidence.ts` and `A2.12` volume/delay measurements. Still zero worker registration.
+4. **P4b-3d.3 (PR 3):** lifecycle composition (`invoice-pdfs.ts`), synchronous shutdown supervision
    (`shared/worker-shutdown.ts`), startup extraction (`shared/start-worker.ts`), `main.ts` and
    `worker.ts` registration (both kept at 300 lines or fewer), off-baseline `0076` boot proof and
    container runtime verification (`docker/tests/pdf-worker-runtime.mjs`).
@@ -130,13 +136,20 @@ via settled cleanup without closing borrowed `platform` or `outbox`, preserving 
 - `PgPdfClinicFinder` pages `public.clinics.id` in ascending UUID keyset order (max 25 IDs/page)
   inside `platform.withNoTenant`, returning IDs only after the transaction resolves. Suspended,
   expired and finance-disabled clinics remain discoverable so their queued work reaches cancellation.
-- PR 2 introduces `PdfLoop` (non-overlapping serialized ticks with continuation yield and backoff),
-  independent `PdfClinicCursor` instances, `sweepPage`/`scanPage` (keeping full `sweep()`/`scan()`
-  intact), a single-slot poller calling `runNextPdfJob`, read-only probe aggregation and a separate
-  hourly purge loop calling `purgeInvoicePdfEvidence` once per tenant turn.
-- PR 2 adds fixed `log-events.ts` allowlist messages and projects only explicit primitive fields
-  under `invoicePdf`, bounding integers at `9_999_999` (with a `capped` boolean) and forbidding raw
-  errors, causes, SQL, stderr, paths, URLs, IDs, records, buffers or credentials.
+- **PR 2a (`P4b-3d.2a`)** introduces `pdf-schedule-policy.ts`, independent `PdfClinicCursor`
+  instances, `PdfLoop` (non-overlapping serialized ticks with 10 ms continuation yield and bounded
+  backoff), a single-slot `createPdfJobPoller` calling `runNextPdfJob` exclusively, and fixed
+  `INVOICE_PDF_LOG_EVENTS` allowlist messages in `shared/log-events.ts` with `pdf-log.ts`
+  projecting explicit primitive fields only under `invoicePdf` (integers capped at `9_999_999` with
+  a `capped` boolean; forbidding raw errors, causes, `original`, SQL, stderr, paths, URLs, IDs,
+  records, buffers or credentials). `spoolLeftBehind=true` stops accepting new work and notifies the
+  supervisor via `onRetired()` under `"invoice pdf spool cleanup failed"` without altering a
+  succeeded document outcome or claiming the renderer retired; `uploadLeftUnresolved=true` alone
+  logs `"invoice pdf evidence alert"` without retiring.
+- **PR 2b (`P4b-3d.2b`)** introduces `sweepPage`/`scanPage` (keeping full `sweep()`/`scan()`
+  intact), the pre-`settleJob` abort guard, `pdf-evidence-lane.ts`, `schedule-pdf-evidence.ts`,
+  read-only `PdfProbePass` aggregation, a separate hourly purge loop calling
+  `purgeInvoicePdfEvidence` once per tenant turn, and `A2.12` volume/delay measurements.
 - PR 3 extracts `shared/worker-shutdown.ts` and `shared/start-worker.ts`, keeping `main.ts` and
   `worker.ts` within 300 lines. Disabled limits stay 30 s drain / 45 s watchdog; enabled limits are
   75 s drain / 90 s watchdog (requiring externally verified supervisor grace above 90 s before
