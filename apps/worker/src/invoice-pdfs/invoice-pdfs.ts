@@ -193,7 +193,8 @@ export function createInvoicePdfRuntime(deps: InvoicePdfRuntimeDeps): InvoicePdf
       void stop();
       throw error;
     }
-    state = "running";
+    // A stop or a retirement that lands inside the last `start()` is never reported as running.
+    if (state === "prepared") state = "running";
   }
 
   function stop(): Promise<void> {

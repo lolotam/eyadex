@@ -145,14 +145,12 @@ export function createWorkerShutdown(deps: WorkerShutdownDeps): WorkerShutdown {
 
   const onTerm = (): void => void request("SIGTERM");
   const onInterrupt = (): void => void request("SIGINT");
-
   const removeListeners = (): void => {
     if (!listening) return;
     listening = false;
     process.removeListener("SIGTERM", onTerm);
     process.removeListener("SIGINT", onInterrupt);
   };
-
   const clearTimers = (): void => {
     if (watchdog !== undefined) timers.clearTimeout(watchdog);
     if (drainTimer !== undefined) timers.clearTimeout(drainTimer);
@@ -225,7 +223,7 @@ export function createWorkerShutdown(deps: WorkerShutdownDeps): WorkerShutdown {
     drainTimer = timers.setTimeout(onDrainDeadline, remaining);
     // Each step is awaited here itself and is never allowed to escape: a rejected or a throwing step is
     // a failed drain, and the steps after it still run.
-    if ((await Promise.allSettled([draining]))[0]?.status === "rejected") failed = true;
+    await draining;
     if (!ended()) {
       try {
         await deps.closeApplication();
@@ -259,7 +257,12 @@ export function createWorkerShutdown(deps: WorkerShutdownDeps): WorkerShutdown {
     controller.abort(new Error("worker_shutdown"));
     try {
       // Here and now, never in a continuation: the loops must see the stop before this returns.
-      draining = Promise.resolve(deps.stop());
+      draining = Promise.resolve(deps.stop()).then(
+        () => undefined,
+        () => {
+          failed = true;
+        },
+      );
     } catch {
       failed = true;
       draining = Promise.resolve();
