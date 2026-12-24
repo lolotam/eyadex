@@ -174,6 +174,9 @@ describe("createPdfJobPoller", () => {
 
     inFlight.resolve();
     await blocker.poller.stop();
+    waiter.harness.fireNext();
+    await flushMicrotasks();
+    expect(waiter.store.claimNext).toHaveBeenNthCalledWith(1, clinics[0]);
     await waiter.poller.stop();
   });
 
