@@ -87,7 +87,9 @@ multi-statement wall-clock duration; its transaction-start deadline is `6,000 ms
   `ConfigurationError` naming the three variable names only, with zero URL leakage.
 - Under `db.withNoTenant` (`eyadex_app` with `app.clinic_id = ''`), read-only `pg_catalog` queries
   verify the three ledger tables (forced RLS, app `SELECT`/`INSERT`, no app `DELETE`, no runtime
-  cross-role `SELECT`, exact mutable-column `UPDATE` lists, `tenant` and `retention` policies), the
+  cross-role or `PUBLIC` `SELECT`/`INSERT`/`UPDATE`/`DELETE`, `eyadex_pdf_retention` `SELECT`/`DELETE`
+  only with no `INSERT`/`UPDATE`, exact mutable-column `UPDATE` lists, and `tenant`/`retention`
+  policies whose deparsed `pg_get_expr` matches the exact tenant isolation expression), the
   three `pdf_display_revision` columns (`bigint`, `NOT NULL`, app `SELECT`, no app `UPDATE`), all
   15 non-internal enabled triggers (`0077` and `0078`, bound to exact functions, `tgtype` and column
   sets), `public.purge_invoice_pdf_evidence()` (`void`, `SECURITY DEFINER`, `search_path=pg_catalog`,
