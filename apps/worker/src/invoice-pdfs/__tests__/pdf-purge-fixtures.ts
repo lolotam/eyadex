@@ -168,16 +168,42 @@ export interface SurvivingIds {
 }
 
 export function survivingIds(clinicId: string): SurvivingIds {
-  const jobs = ownerJson<{ id: string }[]>(
-    `SELECT id::text FROM invoice_pdf_jobs WHERE clinic_id=${q(clinicId)} ORDER BY id`,
-  ).map((r) => r.id);
-  const uploads = ownerJson<{ id: string }[]>(
-    `SELECT id::text FROM invoice_pdf_upload_attempts WHERE clinic_id=${q(clinicId)} ORDER BY id`,
-  ).map((r) => r.id);
-  const artifacts = ownerJson<{ id: string }[]>(
-    `SELECT id::text FROM invoice_pdf_artifacts WHERE clinic_id=${q(clinicId)} ORDER BY id`,
-  ).map((r) => r.id);
-  return { jobs, uploads, artifacts };
+  const [row] = ownerJson<SurvivingIds[]>(`
+    SELECT
+      COALESCE((SELECT json_agg(id::text ORDER BY id) FROM invoice_pdf_jobs WHERE clinic_id=${q(clinicId)}), '[]'::json) AS jobs,
+      COALESCE((SELECT json_agg(id::text ORDER BY id) FROM invoice_pdf_upload_attempts WHERE clinic_id=${q(clinicId)}), '[]'::json) AS uploads,
+      COALESCE((SELECT json_agg(id::text ORDER BY id) FROM invoice_pdf_artifacts WHERE clinic_id=${q(clinicId)}), '[]'::json) AS artifacts
+  `);
+  return row!;
+}
+
+export interface RowSnapshot {
+  readonly jobs: Record<string, unknown>[];
+  readonly uploads: Record<string, unknown>[];
+  readonly artifacts: Record<string, unknown>[];
+}
+
+/** Captures full row contents (including retention clocks and markers) for unchanged assertions. */
+export function snapshotClinicRows(
+  clinicId: string,
+  ids: {
+    readonly jobs?: readonly string[];
+    readonly uploads?: readonly string[];
+    readonly artifacts?: readonly string[];
+  },
+): RowSnapshot {
+  const list = (values: readonly string[] | undefined) =>
+    values && values.length > 0 ? values.map((v) => `${q(v)}::uuid`).join(",") : null;
+  const jobsIn = list(ids.jobs);
+  const uploadsIn = list(ids.uploads);
+  const artifactsIn = list(ids.artifacts);
+  const [row] = ownerJson<RowSnapshot[]>(`
+    SELECT
+      ${jobsIn ? `COALESCE((SELECT json_agg(j ORDER BY j.id) FROM invoice_pdf_jobs j WHERE j.clinic_id=${q(clinicId)} AND j.id IN (${jobsIn})), '[]'::json)` : `'[]'::json`} AS jobs,
+      ${uploadsIn ? `COALESCE((SELECT json_agg(u ORDER BY u.id) FROM invoice_pdf_upload_attempts u WHERE u.clinic_id=${q(clinicId)} AND u.id IN (${uploadsIn})), '[]'::json)` : `'[]'::json`} AS uploads,
+      ${artifactsIn ? `COALESCE((SELECT json_agg(a ORDER BY a.id) FROM invoice_pdf_artifacts a WHERE a.clinic_id=${q(clinicId)} AND a.id IN (${artifactsIn})), '[]'::json)` : `'[]'::json`} AS artifacts
+  `);
+  return row!;
 }
 
 /** Runs SQL over stdin as `eyadex_dispatcher` with UTC timezone. */

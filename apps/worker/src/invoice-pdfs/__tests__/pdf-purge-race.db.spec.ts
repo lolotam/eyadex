@@ -17,6 +17,7 @@ import {
   q,
   seedPurgeClinic,
   seedTerminalChains,
+  snapshotClinicRows,
   survivingIds,
   urls,
   waitForBlockedByPid,
@@ -96,6 +97,16 @@ describe("invoice PDF purge and advanceUpload deadlock (A10)", () => {
       deletedUploadId,
     ]);
 
+    const retainedBefore = snapshotClinicRows(clinic.clinicId, {
+      jobs: [chain.jobId],
+      uploads: [chain.uploadId!],
+    });
+    const controlBefore = snapshotClinicRows(control.clinicId, {
+      jobs: [controlChain.jobId],
+      uploads: [controlChain.uploadId!],
+      artifacts: [controlChain.artifactId!],
+    });
+
     const holder = startInteractiveOwner(
       `BEGIN; SELECT id FROM invoice_pdf_artifacts WHERE clinic_id=${q(clinic.clinicId)} AND id=${q(deletedArtifactId)} FOR UPDATE;`,
     );
@@ -120,17 +131,7 @@ describe("invoice PDF purge and advanceUpload deadlock (A10)", () => {
         (value) => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error }),
       );
-      await waitForBlockedByPid("eyadex-db", purgePid).catch(async () => {
-        // Fallback if app pool uses a different application_name: match by usename.
-        const deadline = Date.now() + 8_000;
-        while (Date.now() < deadline) {
-          const rows = owner(`SELECT count(*) FROM pg_stat_activity
-            WHERE usename='eyadex_app' AND ${purgePid}=ANY(pg_blocking_pids(pid)) AND state='active'`);
-          if (Number(rows) >= 1) return;
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        throw new Error("advanceUpload did not queue behind purge on artifact lock");
-      });
+      await waitForBlockedByPid("eyadex-app", purgePid);
 
       holder.send("ROLLBACK;\n\\q\n");
       await holder.done;
@@ -177,6 +178,19 @@ describe("invoice PDF purge and advanceUpload deadlock (A10)", () => {
         uploads: [chain.uploadId!],
         artifacts: [],
       });
+      expect(
+        snapshotClinicRows(clinic.clinicId, {
+          jobs: [chain.jobId],
+          uploads: [chain.uploadId!],
+        }),
+      ).toEqual(retainedBefore);
+      expect(
+        snapshotClinicRows(control.clinicId, {
+          jobs: [controlChain.jobId],
+          uploads: [controlChain.uploadId!],
+          artifacts: [controlChain.artifactId!],
+        }),
+      ).toEqual(controlBefore);
       expect(survivingIds(control.clinicId)).toEqual({
         jobs: [controlChain.jobId],
         uploads: [controlChain.uploadId!],

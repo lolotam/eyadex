@@ -38,53 +38,35 @@ describe("invoice PDF purge retention clocks (A10)", () => {
 
     // Four independent groups: artifact deleted_at, upload deleted_at, upload terminal_at,
     // and terminal job updated_at. Each tests -1us (removed), exact (kept), +1us (kept).
-    const artBefore = seedTerminalChains(clinicId, invoiceId, [
+    const [
+      artBefore,
+      artEqual,
+      artAfter,
+      upDelBefore,
+      upDelEqual,
+      upDelAfter,
+      upTermBefore,
+      upTermEqual,
+      upTermAfter,
+      upTermNull,
+      jobBefore,
+      jobEqual,
+      jobAfter,
+    ] = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", artifactState: "deleted" },
-    ])[0]!;
-    const artEqual = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", artifactState: "deleted" },
-    ])[0]!;
-    const artAfter = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", artifactState: "deleted" },
-    ])[0]!;
-
-    const upDelBefore = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-    const upDelEqual = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-    const upDelAfter = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-
-    const upTermBefore = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-    const upTermEqual = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-    const upTermAfter = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false },
-    ])[0]!;
-    const upTermNull = seedTerminalChains(clinicId, invoiceId, [
-      {
-        jobUpdatedAt: old,
-        uploadState: "deleted",
-        withArtifact: false,
-        uploadTerminalAt: null,
-      },
-    ])[0]!;
-
-    const jobBefore = seedTerminalChains(clinicId, invoiceId, [
+      { jobUpdatedAt: old, uploadState: "deleted", withArtifact: false, uploadTerminalAt: null },
       { jobUpdatedAt: old, withUpload: false, withArtifact: false },
-    ])[0]!;
-    const jobEqual = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, withUpload: false, withArtifact: false },
-    ])[0]!;
-    const jobAfter = seedTerminalChains(clinicId, invoiceId, [
       { jobUpdatedAt: old, withUpload: false, withArtifact: false },
-    ])[0]!;
+    ]);
 
     // Direct proof: hold a single simple-query dispatcher transaction behind an advisory lock so
     // the purge runs with the exact observed `pg_stat_activity.query_start` as `statement_timestamp()`.
@@ -116,50 +98,50 @@ describe("invoice PDF purge retention clocks (A10)", () => {
             ageSql(
               "invoice_pdf_artifacts",
               clinicId,
-              artBefore.artifactId!,
+              artBefore!.artifactId!,
               `deleted_at=${before}`,
             ),
-            ageSql("invoice_pdf_artifacts", clinicId, artEqual.artifactId!, `deleted_at=${equal}`),
-            ageSql("invoice_pdf_artifacts", clinicId, artAfter.artifactId!, `deleted_at=${after}`),
+            ageSql("invoice_pdf_artifacts", clinicId, artEqual!.artifactId!, `deleted_at=${equal}`),
+            ageSql("invoice_pdf_artifacts", clinicId, artAfter!.artifactId!, `deleted_at=${after}`),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upDelBefore.uploadId!,
+              upDelBefore!.uploadId!,
               `deleted_at=${before}`,
             ),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upDelEqual.uploadId!,
+              upDelEqual!.uploadId!,
               `deleted_at=${equal}`,
             ),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upDelAfter.uploadId!,
+              upDelAfter!.uploadId!,
               `deleted_at=${after}`,
             ),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upTermBefore.uploadId!,
+              upTermBefore!.uploadId!,
               `terminal_at=${before}`,
             ),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upTermEqual.uploadId!,
+              upTermEqual!.uploadId!,
               `terminal_at=${equal}`,
             ),
             ageSql(
               "invoice_pdf_upload_attempts",
               clinicId,
-              upTermAfter.uploadId!,
+              upTermAfter!.uploadId!,
               `terminal_at=${after}`,
             ),
-            ageSql("invoice_pdf_jobs", clinicId, jobBefore.jobId, `updated_at=${before}`),
-            ageSql("invoice_pdf_jobs", clinicId, jobEqual.jobId, `updated_at=${equal}`),
-            ageSql("invoice_pdf_jobs", clinicId, jobAfter.jobId, `updated_at=${after}`),
+            ageSql("invoice_pdf_jobs", clinicId, jobBefore!.jobId, `updated_at=${before}`),
+            ageSql("invoice_pdf_jobs", clinicId, jobEqual!.jobId, `updated_at=${equal}`),
+            ageSql("invoice_pdf_jobs", clinicId, jobAfter!.jobId, `updated_at=${after}`),
           ].join("\n"),
         );
 
@@ -185,24 +167,34 @@ describe("invoice PDF purge retention clocks (A10)", () => {
     }
 
     const left = survivingIds(clinicId);
-    expect(left.artifacts).not.toContain(artBefore.artifactId);
-    expect(left.artifacts).toContain(artEqual.artifactId);
-    expect(left.artifacts).toContain(artAfter.artifactId);
-
-    // Note: artBefore's upload is also 10 days old so it disappears in the same call only if
-    // it had no artifact before the upload DELETE; here artBefore was removed first in the same call.
-    expect(left.uploads).not.toContain(upDelBefore.uploadId);
-    expect(left.uploads).toContain(upDelEqual.uploadId);
-    expect(left.uploads).toContain(upDelAfter.uploadId);
-
-    expect(left.uploads).not.toContain(upTermBefore.uploadId);
-    expect(left.uploads).toContain(upTermEqual.uploadId);
-    expect(left.uploads).toContain(upTermAfter.uploadId);
-    expect(left.uploads).toContain(upTermNull.uploadId);
-
-    expect(left.jobs).not.toContain(jobBefore.jobId);
-    expect(left.jobs).toContain(jobEqual.jobId);
-    expect(left.jobs).toContain(jobAfter.jobId);
+    // artBefore's upload and job are also 10 days old so removing its artifact cascades through
+    // the remaining two statements of that same call; upDelBefore and upTermBefore lose their
+    // jobs in the same call for the same reason.
+    expect(left.artifacts).toEqual([artEqual!.artifactId!, artAfter!.artifactId!].sort());
+    expect(left.uploads).toEqual(
+      [
+        artEqual!.uploadId!,
+        artAfter!.uploadId!,
+        upDelEqual!.uploadId!,
+        upDelAfter!.uploadId!,
+        upTermEqual!.uploadId!,
+        upTermAfter!.uploadId!,
+        upTermNull!.uploadId!,
+      ].sort(),
+    );
+    expect(left.jobs).toEqual(
+      [
+        artEqual!.jobId,
+        artAfter!.jobId,
+        upDelEqual!.jobId,
+        upDelAfter!.jobId,
+        upTermEqual!.jobId,
+        upTermAfter!.jobId,
+        upTermNull!.jobId,
+        jobEqual!.jobId,
+        jobAfter!.jobId,
+      ].sort(),
+    );
 
     // Through the dispatcher method: eight days goes and six stays on each clock.
     const c2 = seedPurgeClinic();
@@ -210,23 +202,19 @@ describe("invoice PDF purge retention clocks (A10)", () => {
     const six = "clock_timestamp() - interval '6 days'";
     const recent = "clock_timestamp() - interval '1 day'";
 
-    const a8 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
+    const [a8, a6, uDel8, uDel6, uTerm6, j8, j6] = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       {
         jobUpdatedAt: recent,
         uploadState: "deleted",
         artifactState: "deleted",
         artifactDeletedAt: eight,
       },
-    ])[0]!;
-    const a6 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       {
         jobUpdatedAt: recent,
         uploadState: "deleted",
         artifactState: "deleted",
         artifactDeletedAt: six,
       },
-    ])[0]!;
-    const uDel8 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       {
         jobUpdatedAt: recent,
         uploadState: "deleted",
@@ -234,8 +222,6 @@ describe("invoice PDF purge retention clocks (A10)", () => {
         uploadTerminalAt: eight,
         withArtifact: false,
       },
-    ])[0]!;
-    const uDel6 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       {
         jobUpdatedAt: recent,
         uploadState: "deleted",
@@ -243,8 +229,6 @@ describe("invoice PDF purge retention clocks (A10)", () => {
         uploadTerminalAt: eight,
         withArtifact: false,
       },
-    ])[0]!;
-    const uTerm6 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       {
         jobUpdatedAt: recent,
         uploadState: "deleted",
@@ -252,23 +236,20 @@ describe("invoice PDF purge retention clocks (A10)", () => {
         uploadTerminalAt: six,
         withArtifact: false,
       },
-    ])[0]!;
-    const j8 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       { jobUpdatedAt: eight, withUpload: false, withArtifact: false },
-    ])[0]!;
-    const j6 = seedTerminalChains(c2.clinicId, c2.invoiceId, [
       { jobUpdatedAt: six, withUpload: false, withArtifact: false },
-    ])[0]!;
+    ]);
 
     await expect(outbox.purgeInvoicePdfEvidence(c2.clinicId)).resolves.toBeUndefined();
 
     const afterMethod = survivingIds(c2.clinicId);
-    expect(afterMethod.artifacts).toEqual([a6.artifactId]);
-    expect(afterMethod.uploads.sort()).toEqual(
-      [a6.uploadId!, a8.uploadId!, uDel6.uploadId!, uTerm6.uploadId!].sort(),
+    expect(afterMethod.artifacts).toEqual([a6!.artifactId!]);
+    expect(afterMethod.uploads).toEqual(
+      [a6!.uploadId!, a8!.uploadId!, uDel6!.uploadId!, uTerm6!.uploadId!].sort(),
     );
-    expect(afterMethod.jobs).not.toContain(j8.jobId);
-    expect(afterMethod.jobs).toContain(j6.jobId);
-    expect(afterMethod.uploads).not.toContain(uDel8.uploadId);
+    expect(afterMethod.jobs).toEqual(
+      [a8!.jobId, a6!.jobId, uDel8!.jobId, uDel6!.jobId, uTerm6!.jobId, j6!.jobId].sort(),
+    );
+    expect(afterMethod.jobs).not.toContain(j8!.jobId);
   });
 });

@@ -9,6 +9,7 @@ import {
   q,
   seedPurgeClinic,
   seedTerminalChains,
+  snapshotClinicRows,
   survivingIds,
 } from "./pdf-purge-fixtures.ts";
 import { seedCleanupUpload } from "./pdf-cleanup-fixtures.ts";
@@ -29,6 +30,12 @@ afterAll(async () => {
 const old = "clock_timestamp() - interval '10 days'";
 const recent = "clock_timestamp() - interval '1 day'";
 
+let activeVersion = 1_000_000;
+const nextActiveVersion = (): number => {
+  activeVersion += 1;
+  return activeVersion;
+};
+
 function seedActiveJob(
   clinicId: string,
   invoiceId: string,
@@ -36,7 +43,7 @@ function seedActiveJob(
   slot: number | null,
 ): string {
   const jobId = randomUUID();
-  const version = Math.floor(1_000_000 + Math.random() * 1_000_000);
+  const version = nextActiveVersion();
   const slotSql = slot === null ? "NULL" : String(slot);
   owner(`INSERT INTO invoice_pdf_jobs (clinic_id,id,invoice_id,invoice_version,render_revision,
       status,attempt,retry_count,fence,clinic_slot,created_at,updated_at)
@@ -234,7 +241,19 @@ describe("invoice PDF purge dependencies and protections (A10)", () => {
       },
     ]);
 
+    const mixedBefore = snapshotClinicRows(clinicId, {
+      jobs: [mixedJob.jobId],
+      uploads: [mixedJob.uploadId!],
+    });
+
     await expect(outbox.purgeInvoicePdfEvidence(clinicId)).resolves.toBeUndefined();
+
+    expect(
+      snapshotClinicRows(clinicId, {
+        jobs: [mixedJob.jobId],
+        uploads: [mixedJob.uploadId!],
+      }),
+    ).toEqual(mixedBefore);
 
     const left = survivingIds(clinicId);
     expect(left.jobs.sort()).toEqual(
