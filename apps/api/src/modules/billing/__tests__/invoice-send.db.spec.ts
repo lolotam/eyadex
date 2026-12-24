@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  APP,
+  call,
   closeHarness,
   openHarness,
   type Harness,
@@ -148,13 +150,42 @@ describe("POST /v1/invoices/:id/send (R2-5)", () => {
 
 // Plan Task 8g is postponed to the end of the project (owner, 2026-10-16): until then a PDF answers 503.
 describe("before the server PDF exists", () => {
-  it("GET /v1/invoices/:id/pdf answers 503", async () => {
+  it("GET /v1/invoices/:id/pdf answers 503 with pdf_unavailable", async () => {
     const invoice = await invoiceOnD();
     const res = await send(h, C.admin.cookie, "GET", `/v1/invoices/${invoice.id}/pdf`);
     expect(res.statusCode).toBe(503);
+    expect(res.json().code).toBe("unknown");
+    expect(res.json().details).toStrictEqual({ code: "pdf_unavailable" });
+    expect(res.headers["content-type"]).not.toBe("application/pdf");
     // PR #78 review: a render that fails opened nothing, so nothing is audited.
     const audit = await h.owner`SELECT 1 FROM audit_log
                                 WHERE entity_id = ${invoice.id} AND action = 'invoice.pdf_opened'`;
+    expect(audit).toHaveLength(0);
+  });
+
+  // Public links inject the same default PDF_RENDERER token as the authenticated invoice PDF route.
+  it("GET /v1/public/invoices/:token answers 503 with pdf_unavailable", async () => {
+    const invoice = await invoiceOnD();
+    const sent = await press(C.admin.cookie, invoice.id, "email", randomUUID());
+    expect(sent.statusCode).toBe(200);
+    const token = randomBytes(32);
+    const linkId = randomUUID();
+    await h.owner`INSERT INTO invoice_links (clinic_id, id, invoice_id, notification_id, token_hash,
+                    token_sealed, expires_at, revoked_at, created_at)
+                  VALUES (${C.clinicId}, ${linkId}, ${invoice.id}, ${sent.json().notificationId},
+                    ${createHash("sha256").update(token).digest()}, 'v1.synthetic',
+                    ${new Date(Date.now() + 60_000)}, NULL, now())`;
+    const res = await call(h, {
+      method: "GET",
+      host: APP,
+      url: `/v1/public/invoices/${token.toString("base64url")}`,
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().code).toBe("unknown");
+    expect(res.json().details).toStrictEqual({ code: "pdf_unavailable" });
+    expect(res.headers["content-type"]).not.toBe("application/pdf");
+    const audit = await h.owner`SELECT 1 FROM audit_log
+                                WHERE entity_id = ${linkId} AND action = 'invoice.link_opened'`;
     expect(audit).toHaveLength(0);
   });
 });
