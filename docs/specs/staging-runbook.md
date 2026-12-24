@@ -153,7 +153,7 @@ Expected for all four: `rolsuper = f`, `rolbypassrls = f`, `rolcanlogin = t`, `t
 
 - Same source and branch. Dockerfile path `apps/worker/Dockerfile`, context `.`.
 - **No domain.** Internal only.
-- **Stop grace period: 60 s** (60000000000 ns). The worker's own watchdog fires at 45 s (ADR-0015).
+- **Stop grace period: 60 s** (60000000000 ns) while `INVOICE_PDFS_ENABLED=false` (45 s watchdog, ADR-0015). Before enabling `INVOICE_PDFS_ENABLED=true`, raise and externally verify the orchestrator stop grace period above **90 s** (e.g. `120 s`) to exceed `EXTENDED_SHUTDOWN_WATCHDOG_MS` (ADR-0043).
 - Environment. Non-secret, set by the orchestrator:
 
   ```
