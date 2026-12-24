@@ -33,11 +33,16 @@ describe("PgPdfExpiryStore ordering tie-break (A9)", () => {
     const world = seedWorld();
     const fixedExpiry = "2026-01-01 00:00:00.123456+00";
     const [smallerId, largerId] = [randomUUID(), randomUUID()].sort();
+    const [smallerJobId, largerJobId] = [randomUUID(), randomUUID()].sort();
 
-    // Seed in two separate calls so each UPDATE rewrites only its own row and the live
-    // later-sorting row is written before the smaller id (a single batch UPDATE scans pkey order).
-    const [larger] = seedReadyBundles(world, [{ artifactId: largerId!, expiresAt: fixedExpiry }]);
-    const [smaller] = seedReadyBundles(world, [{ artifactId: smallerId!, expiresAt: fixedExpiry }]);
+    // Pair the larger artifact id with the smaller job id in two separate calls so both heap
+    // order (ctid) and any job-driven plan disagree with ascending artifact id order.
+    const [larger] = seedReadyBundles(world, [
+      { jobId: smallerJobId!, artifactId: largerId!, expiresAt: fixedExpiry },
+    ]);
+    const [smaller] = seedReadyBundles(world, [
+      { jobId: largerJobId!, artifactId: smallerId!, expiresAt: fixedExpiry },
+    ]);
 
     expect(readFullArtifact(world.clinicId, larger!.artifactId).expires_at).toBe(
       readFullArtifact(world.clinicId, smaller!.artifactId).expires_at,

@@ -40,44 +40,48 @@ afterAll(async () => {
 describe("PgPdfScanStore ordering, paging, isolation and starvation (A9)", () => {
   it("orders by cleanup_due_at ascending, nulls last, and breaks ties by ascending id", async () => {
     const world = seedWorld();
-    const jobId = seedNonTerminalJob(world.clinicId, world.invoiceId, "retry_wait");
     const earliest = "2026-01-01 00:00:00.000000+00";
     const tied = "2026-01-02 00:00:00.123456+00";
+    const jobIdsAsc = Array.from({ length: 8 }, () => randomUUID()).sort();
     const tiedIdsAsc = Array.from({ length: 8 }, () => randomUUID()).sort();
     const tiedIdsDesc = [...tiedIdsAsc].reverse();
 
-    // Insert eight tied rows in strictly descending id order so physical order cannot match id order.
-    for (const [index, id] of tiedIdsDesc.entries()) {
-      seedUploadWithExactId(world.clinicId, jobId, id, {
-        attempt: index + 1,
+    // Seed eight distinct retry_wait jobs (within the 10-slot clinic cap) and pair ascending
+    // job ids with descending upload ids so both heap order and (clinic_id, job_id, id)
+    // index order disagree with ascending upload id order.
+    for (const [index, uploadId] of tiedIdsDesc.entries()) {
+      const jobId = seedNonTerminalJob(world.clinicId, world.invoiceId, "retry_wait", {
+        jobId: jobIdsAsc[index]!,
+      });
+      seedUploadWithExactId(world.clinicId, jobId, uploadId, {
+        attempt: 1,
         state: "unknown",
         writerStopped: false,
         cleanupDueAt: tied,
       });
     }
-    const nullDue = seedUploadWithExactId(world.clinicId, jobId, randomUUID(), {
-      attempt: tiedIdsDesc.length + 1,
+    const nullDue = seedUploadWithExactId(world.clinicId, jobIdsAsc[0]!, randomUUID(), {
+      attempt: 2,
       state: "unknown",
       writerStopped: false,
       cleanupDueAt: null,
     });
-    const firstDue = seedUploadWithExactId(world.clinicId, jobId, randomUUID(), {
-      attempt: tiedIdsDesc.length + 2,
+    const firstDue = seedUploadWithExactId(world.clinicId, jobIdsAsc[0]!, randomUUID(), {
+      attempt: 3,
       state: "unknown",
       writerStopped: false,
       cleanupDueAt: earliest,
     });
 
-    const tiedDueStamps = tiedIdsDesc.map(
-      (id) => readFullUpload(world.clinicId, id).cleanup_due_at,
-    );
-    expect(new Set(tiedDueStamps).size).toBe(1);
-    const physicalIds = ownerJson<{ id: string }[]>(
-      `SELECT id::text FROM invoice_pdf_upload_attempts
-        WHERE clinic_id=${q(world.clinicId)} AND job_id=${q(jobId)}
+    const tiedRows = ownerJson<{ id: string; cleanup_due_at: string }[]>(
+      `SELECT id::text, cleanup_due_at::text FROM invoice_pdf_upload_attempts
+        WHERE clinic_id=${q(world.clinicId)}
           AND cleanup_due_at=${q(tied)}::timestamptz
         ORDER BY ctid`,
-    ).map((row) => row.id);
+    );
+    expect(tiedRows).toHaveLength(tiedIdsDesc.length);
+    expect(new Set(tiedRows.map((row) => row.cleanup_due_at)).size).toBe(1);
+    const physicalIds = tiedRows.map((row) => row.id);
     expect(
       physicalIds,
       "fixture seeded tied upload rows in ascending id order, so this test cannot distinguish the u.id tie-break from physical order",
