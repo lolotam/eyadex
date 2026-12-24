@@ -55,6 +55,7 @@ export interface FakeTimersHarness {
 export function createFakeTimers(clock: ControllableClock): FakeTimersHarness {
   let nextId = 1;
   const recorded: PendingTimer[] = [];
+  const active = new Set<PendingTimer>();
   const delays: number[] = [];
 
   const harness: FakeTimersHarness = {
@@ -72,21 +73,24 @@ export function createFakeTimers(clock: ControllableClock): FakeTimersHarness {
           run,
         };
         recorded.push(entry);
+        active.add(entry);
         delays.push(delayMs);
         return () => {
           if (entry.cancelled || entry.fired) return;
           entry.cancelled = true;
+          active.delete(entry);
           harness.cancelCount += 1;
         };
       },
     },
     pending() {
-      return recorded.filter((entry) => !entry.cancelled && !entry.fired);
+      return Array.from(active);
     },
     fireNext() {
       const next = harness.pending().sort((a, b) => a.runAt - b.runAt || a.id - b.id)[0];
       if (!next) return false;
       next.fired = true;
+      active.delete(next);
       if (next.runAt > clock.now()) clock.set(next.runAt);
       next.run();
       return true;
@@ -100,6 +104,7 @@ export function createFakeTimers(clock: ControllableClock): FakeTimersHarness {
           .sort((a, b) => a.runAt - b.runAt || a.id - b.id)[0];
         if (!next) break;
         next.fired = true;
+        active.delete(next);
         count += 1;
         next.run();
       }

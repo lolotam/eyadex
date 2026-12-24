@@ -13,6 +13,7 @@ import { PgPdfClinicFinder } from "../persistence/pg-pdf-clinic-finder.ts";
 import { PgPdfExpiryStore } from "../persistence/pg-pdf-expiry.ts";
 import { PgPdfProbeStore } from "../persistence/pg-pdf-probe.ts";
 import { PgPdfScanStore } from "../persistence/pg-pdf-scan.ts";
+import { PDF_EVIDENCE_VISIT_MS } from "../pdf-schedule-policy.ts";
 import { createPdfEvidencePurger } from "../purge-pdf-evidence.ts";
 import { createPdfEvidenceScan } from "../scan-pdf-evidence.ts";
 import { createPdfEvidenceScheduler } from "../schedule-pdf-evidence.ts";
@@ -220,11 +221,14 @@ describe("pdf-evidence-scheduling.db", () => {
       monotonicNow: () => performance.now(),
       wallNow: () => Date.now(),
       timers: {
-        after(_delayMs: number, run: () => void) {
-          if (capture.lines().some((l) => l["msg"] === "invoice pdf probe completed")) {
+        after(delayMs: number, run: () => void) {
+          if (
+            delayMs !== PDF_EVIDENCE_VISIT_MS &&
+            capture.lines().some((l) => l["msg"] === "invoice pdf probe completed")
+          ) {
             probeDone.resolve();
           }
-          const handle = setTimeout(run, 0);
+          const handle = setTimeout(run, delayMs === PDF_EVIDENCE_VISIT_MS ? delayMs : 0);
           return () => clearTimeout(handle);
         },
       },
