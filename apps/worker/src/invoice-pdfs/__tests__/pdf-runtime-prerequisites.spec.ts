@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
 import {
   PDF_RENDER_EXECUTION_MS,
@@ -9,6 +9,7 @@ import {
   verifyPdfDumpPolicy,
   verifyPdfRuntimePaths,
   type PdfPrerequisiteStage,
+  type PdfTempSpaceOps,
 } from "../rendering/pdf-runtime-prerequisites.ts";
 import { fakePathOps, fakeTempSpaceOps } from "./pdf-runtime-fixtures.ts";
 
@@ -180,9 +181,8 @@ describe("verifyPdfRuntimePaths", () => {
 });
 
 describe("probePdfTemporarySpace", () => {
-  const makeHandle = (
-    overrides: Partial<Record<"write" | "stat" | "close", ReturnType<typeof vi.fn>>> = {},
-  ) => ({
+  type ProbeHandle = Awaited<ReturnType<NonNullable<PdfTempSpaceOps["open"]>>>;
+  const makeHandle = (overrides: { [K in keyof ProbeHandle]?: Mock<ProbeHandle[K]> } = {}) => ({
     write: vi.fn(async () => ({ bytesWritten: 1, buffer: Buffer.from([0]) })),
     stat: vi.fn(async () => ({ mode: 0o100600, isFile: () => true })),
     close: vi.fn(async () => undefined),

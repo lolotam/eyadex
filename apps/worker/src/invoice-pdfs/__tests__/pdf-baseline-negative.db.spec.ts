@@ -87,20 +87,10 @@ describe("verifyPdfDatabase negative baseline checks", () => {
   let cloneUrls: { app: string; platform: string; dispatcher: string } | undefined;
 
   function requireClone() {
-    if (
-      cloneApp === undefined ||
-      clonePlatform === undefined ||
-      cloneDispatcher === undefined ||
-      cloneUrls === undefined
-    ) {
+    if (!cloneApp || !clonePlatform || !cloneDispatcher || !cloneUrls) {
       throw new Error("clone database pools were not initialized");
     }
-    return {
-      app: cloneApp,
-      platform: clonePlatform,
-      dispatcher: cloneDispatcher,
-      urls: cloneUrls,
-    };
+    return { app: cloneApp, platform: clonePlatform, dispatcher: cloneDispatcher, urls: cloneUrls };
   }
 
   async function withMutation(applySql: string, revertSql: string, label: string): Promise<void> {
@@ -239,14 +229,27 @@ describe("verifyPdfDatabase negative baseline checks", () => {
         verifyPdfDatabase(
           clone.app,
           clone.platform,
-          {
-            ping: async () => {
-              throw new Error("down");
-            },
-          },
+          { ping: async () => Promise.reject(new Error("down")) },
           clone.urls,
         ),
       "failing-dispatcher-ping",
+    );
+  });
+
+  it("A1.6 rejects weakened tenant policy expression", async () => {
+    const cond = `clinic_id = NULLIF(current_setting('app.clinic_id', true), '')::uuid`;
+    await withMutation(
+      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (true) WITH CHECK (true);`,
+      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (${cond});`,
+      "weakened-tenant-policy",
+    );
+  });
+
+  it("A1.6 rejects non-app INSERT grant on ledger table", async () => {
+    await withMutation(
+      `GRANT INSERT ON public.invoice_pdf_artifacts TO eyadex_auth;`,
+      `REVOKE INSERT ON public.invoice_pdf_artifacts FROM eyadex_auth;`,
+      "non-app-insert-grant",
     );
   });
 
