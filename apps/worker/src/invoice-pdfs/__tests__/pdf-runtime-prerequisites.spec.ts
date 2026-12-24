@@ -71,20 +71,22 @@ describe("verifyPdfRuntimePaths", () => {
   });
 
   it("A1.7 rejects relative paths, NUL bytes, and realpath/symlink mismatches", async () => {
+    const relativeOps = fakePathOps();
     await expectPrerequisiteError(
-      () => verifyPdfRuntimePaths({ ...WORKER_PDF_PATHS, script: "render.mjs" }, fakePathOps()),
+      () => verifyPdfRuntimePaths({ ...WORKER_PDF_PATHS, script: "render.mjs" }, relativeOps),
       "paths",
       ["render.mjs"],
     );
+    expect(relativeOps.realpath).not.toHaveBeenCalled();
+    expect(relativeOps.lstat).not.toHaveBeenCalled();
+    const nulOps = fakePathOps();
     await expectPrerequisiteError(
-      () =>
-        verifyPdfRuntimePaths(
-          { ...WORKER_PDF_PATHS, typst: "/usr/local/bin/typst\0" },
-          fakePathOps(),
-        ),
+      () => verifyPdfRuntimePaths({ ...WORKER_PDF_PATHS, typst: "/usr/local/bin/typst\0" }, nulOps),
       "paths",
       ["typst"],
     );
+    expect(nulOps.realpath).not.toHaveBeenCalled();
+    expect(nulOps.lstat).not.toHaveBeenCalled();
     await expectPrerequisiteError(
       () =>
         verifyPdfRuntimePaths(

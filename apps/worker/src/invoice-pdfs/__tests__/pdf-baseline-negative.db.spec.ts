@@ -239,9 +239,14 @@ describe("verifyPdfDatabase negative baseline checks", () => {
   it("A1.6 rejects weakened tenant policy expression", async () => {
     const cond = `clinic_id = NULLIF(current_setting('app.clinic_id', true), '')::uuid`;
     await withMutation(
-      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (true) WITH CHECK (true);`,
+      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (true) WITH CHECK (${cond});`,
       `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (${cond});`,
-      "weakened-tenant-policy",
+      "weakened-tenant-using",
+    );
+    await withMutation(
+      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (true);`,
+      `DROP POLICY tenant ON public.invoice_pdf_jobs; CREATE POLICY tenant ON public.invoice_pdf_jobs TO eyadex_app USING (${cond}) WITH CHECK (${cond});`,
+      "weakened-tenant-with-check",
     );
   });
 
