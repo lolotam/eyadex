@@ -14,6 +14,49 @@ import {
   makeClinicIds,
 } from "./pdf-schedule-fixtures.ts";
 
+const ZERO_TOTALS = {
+  clinicsVisited: 0,
+  clinicsFailed: 0,
+  unproven: 0,
+  oldestUnprovenAgeSeconds: 0,
+  readyJobWithoutArtifact: 0,
+  inconsistentUploads: 0,
+  capped: false,
+};
+
+const EMPTY_SWEEP = {
+  listed: 0,
+  more: false,
+  report: {
+    expired: 0,
+    anomalies: 0,
+    jobsVisited: 0,
+    deleted: 0,
+    stillPresent: 0,
+    storeFailed: 0,
+    rechecked: 0,
+    markersCleared: 0,
+    markersMoved: 0,
+  },
+};
+
+const EMPTY_SCAN = {
+  listed: 0,
+  more: false,
+  report: {
+    found: 0,
+    jobsVisited: 0,
+    anomalies: 0,
+    deleted: 0,
+    stillPresent: 0,
+    storeFailed: 0,
+    rechecked: 0,
+    markersCleared: 0,
+    markersMoved: 0,
+    markersRestored: 0,
+  },
+};
+
 describe("probe-pdf-evidence", () => {
   it("runs overview then probe sequentially and checks abort before, between, and after", async () => {
     const clinicId = randomUUID();
@@ -42,6 +85,27 @@ describe("probe-pdf-evidence", () => {
     await expect(pass.visit(clinicId, preAborted)).rejects.toThrow("pre_abort");
     expect(store.overview).toHaveBeenCalledTimes(1);
     expect(pass.finish().clinicsFailed).toBe(0);
+
+    const afterOrder: string[] = [];
+    const afterController = new AbortController();
+    const afterReason = new Error("post_abort");
+    const afterPass = new PdfProbePass(
+      {
+        overview: vi.fn(async () => {
+          afterOrder.push("overview");
+          return { unproven: 4, oldestUnprovenAt: new Date(1_000) };
+        }),
+        probe: vi.fn(async () => {
+          afterOrder.push("probe");
+          afterController.abort(afterReason);
+          return { readyJobWithoutArtifact: 2, inconsistentUploads: 3 };
+        }),
+      },
+      () => 10_000,
+    );
+    await expect(afterPass.visit(clinicId, afterController.signal)).rejects.toBe(afterReason);
+    expect(afterOrder).toEqual(["overview", "probe"]);
+    expect(afterPass.finish()).toEqual(ZERO_TOTALS);
   });
 
   it("saturates counts and age at PDF_LOG_COUNT_MAX and sets capped only when strictly exceeded", async () => {
@@ -146,12 +210,12 @@ describe("probe-pdf-evidence", () => {
         probe: vi.fn(async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: 0 })),
       },
       {
-        overview: vi.fn(async () => ({ unproven: 0, oldestUnprovenAt: null })),
+        overview: vi.fn(async () => ({ unproven: 3, oldestUnprovenAt: new Date(1_000) })),
         probe: vi.fn(async () => ({ readyJobWithoutArtifact: 1.5, inconsistentUploads: 0 })),
       },
       {
-        overview: vi.fn(async () => ({ unproven: 0, oldestUnprovenAt: null })),
-        probe: vi.fn(async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: -2 })),
+        overview: vi.fn(async () => ({ unproven: 3, oldestUnprovenAt: new Date(1_000) })),
+        probe: vi.fn(async () => ({ readyJobWithoutArtifact: 4, inconsistentUploads: -2 })),
       },
     ];
 
@@ -160,12 +224,22 @@ describe("probe-pdf-evidence", () => {
       await expect(pass.visit(randomUUID(), new AbortController().signal)).rejects.toBeInstanceOf(
         RangeError,
       );
-      const totals = pass.finish();
-      expect(totals.clinicsFailed).toBe(1);
-      expect(totals.unproven).toBe(0);
-      expect(totals.readyJobWithoutArtifact).toBe(0);
-      expect(totals.inconsistentUploads).toBe(0);
+      expect(pass.finish()).toEqual({ ...ZERO_TOTALS, clinicsFailed: 1 });
     }
+
+    const failingPass = new PdfProbePass(
+      {
+        overview: vi.fn(async () => ({ unproven: 3, oldestUnprovenAt: new Date(1_000) })),
+        probe: vi.fn(async () => {
+          throw new Error("probe_db_down");
+        }),
+      },
+      () => 10_000,
+    );
+    await expect(failingPass.visit(randomUUID(), new AbortController().signal)).rejects.toThrow(
+      "probe_db_down",
+    );
+    expect(failingPass.finish()).toEqual({ ...ZERO_TOTALS, clinicsFailed: 1 });
   });
 
   it("emits probe completed and evidence alert on dirty wrap, and no alert when clean", async () => {
@@ -177,41 +251,8 @@ describe("probe-pdf-evidence", () => {
 
     const scheduler = createPdfEvidenceScheduler({
       finder: createFakeFinder(clinics),
-      sweep: {
-        sweepPage: vi.fn(async () => ({
-          listed: 0,
-          more: false,
-          report: {
-            expired: 0,
-            anomalies: 0,
-            jobsVisited: 0,
-            deleted: 0,
-            stillPresent: 0,
-            storeFailed: 0,
-            rechecked: 0,
-            markersCleared: 0,
-            markersMoved: 0,
-          },
-        })),
-      },
-      scan: {
-        scanPage: vi.fn(async () => ({
-          listed: 0,
-          more: false,
-          report: {
-            found: 0,
-            jobsVisited: 0,
-            anomalies: 0,
-            deleted: 0,
-            stillPresent: 0,
-            storeFailed: 0,
-            rechecked: 0,
-            markersCleared: 0,
-            markersMoved: 0,
-            markersRestored: 0,
-          },
-        })),
-      },
+      sweep: { sweepPage: vi.fn(async () => EMPTY_SWEEP) },
+      scan: { scanPage: vi.fn(async () => EMPTY_SCAN) },
       probes: {
         overview: vi.fn(async () =>
           dirty

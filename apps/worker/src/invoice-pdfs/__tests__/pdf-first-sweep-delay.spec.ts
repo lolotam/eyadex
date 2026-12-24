@@ -105,7 +105,18 @@ async function runFirstSweepDelay(scenario: DelayScenario): Promise<DelayMetrics
           throw new Error("clinic_visit_failed");
         }
         if (busySet.has(clinicId)) {
-          return emptySweep({ listed: 1, more: true });
+          if (cat === "expiry") {
+            return emptySweep({
+              listed: 20,
+              more: true,
+              report: { ...emptySweep().report, expired: 20 },
+            });
+          }
+          return emptySweep({
+            listed: 20,
+            more: true,
+            report: { ...emptySweep().report, jobsVisited: 20, deleted: 20 },
+          });
         }
         if (cat === "jobs") {
           jobsPages += 1;
@@ -153,12 +164,14 @@ async function runFirstSweepDelay(scenario: DelayScenario): Promise<DelayMetrics
     scan: {
       scanPage: vi.fn(async (_clinicId, cat) => {
         countCategory(cat);
+        clock.advance(scenario.perVisitMs);
         return emptyScan();
       }),
     },
     probes: {
       overview: vi.fn(async () => {
         countCategory("probe");
+        clock.advance(scenario.perVisitMs);
         return { unproven: 0, oldestUnprovenAt: null };
       }),
       probe: vi.fn(async () => ({ readyJobWithoutArtifact: 0, inconsistentUploads: 0 })),
@@ -262,8 +275,8 @@ describe("pdf-first-sweep-delay (A2.12)", () => {
     expect(result.maxFirstSweepDelayMs).toBeLessThanOrEqual(PDF_FIRST_SWEEP_TARGET_MS);
   });
 
-  it("visibly exceeds PDF_FIRST_SWEEP_TARGET_MS under severe overload (361 clinics x 10s visits)", async () => {
-    const result = await runFirstSweepDelay({ clinicCount: 361, perVisitMs: 10_000 });
+  it("visibly exceeds PDF_FIRST_SWEEP_TARGET_MS under severe overload (40 clinics x 10s across 10 lanes)", async () => {
+    const result = await runFirstSweepDelay({ clinicCount: 40, perVisitMs: 10_000 });
     expect(result.reached).toBe(true);
     expect(result.exceededTarget).toBe(true);
     expect(result.maxFirstSweepDelayMs).toBeGreaterThan(PDF_FIRST_SWEEP_TARGET_MS);

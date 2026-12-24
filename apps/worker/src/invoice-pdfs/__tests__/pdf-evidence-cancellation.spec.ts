@@ -257,15 +257,18 @@ describe("pdf-evidence-cancellation", () => {
     });
 
     scheduler.start();
-    for (let i = 0; i < 18; i += 1) {
-      timers.fireNext();
+    for (let i = 0; i < 9; i += 1) {
+      expect(timers.fireNext()).toBe(true);
       await flushMicrotasks();
     }
-    expect(timers.cancelCount).toBeGreaterThanOrEqual(9);
+    expect(timers.cancelCount).toBe(9);
+    expect(probes.overview).not.toHaveBeenCalled();
 
-    timers.fireNext();
+    expect(timers.fireNext()).toBe(true);
     await flushMicrotasks();
+    expect(probes.overview).toHaveBeenCalledTimes(1);
     expect(timers.pending().some((t) => t.delayMs === PDF_EVIDENCE_VISIT_MS)).toBe(false);
+    expect(timers.recorded.filter((t) => t.delayMs === PDF_EVIDENCE_VISIT_MS)).toHaveLength(9);
 
     const stopPromise = scheduler.stop();
     pendingStop.reject(new PdfCauseError("pdf_lease_aborted"));
