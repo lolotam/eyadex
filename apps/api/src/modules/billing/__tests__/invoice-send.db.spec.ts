@@ -156,6 +156,7 @@ describe("before the server PDF exists", () => {
     expect(res.statusCode).toBe(503);
     expect(res.json().code).toBe("unknown");
     expect(res.json().details).toStrictEqual({ code: "pdf_unavailable" });
+    expect(res.headers["content-type"]).not.toBe("application/pdf");
     // PR #78 review: a render that fails opened nothing, so nothing is audited.
     const audit = await h.owner`SELECT 1 FROM audit_log
                                 WHERE entity_id = ${invoice.id} AND action = 'invoice.pdf_opened'`;
@@ -182,6 +183,7 @@ describe("before the server PDF exists", () => {
     expect(res.statusCode).toBe(503);
     expect(res.json().code).toBe("unknown");
     expect(res.json().details).toStrictEqual({ code: "pdf_unavailable" });
+    expect(res.headers["content-type"]).not.toBe("application/pdf");
     const audit = await h.owner`SELECT 1 FROM audit_log
                                 WHERE entity_id = ${linkId} AND action = 'invoice.link_opened'`;
     expect(audit).toHaveLength(0);
