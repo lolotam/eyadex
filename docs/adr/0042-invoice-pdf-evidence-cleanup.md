@@ -87,6 +87,19 @@ under the checks every dispatcher transaction already passes, sets `app.clinic_i
 only, calls the function, clears the setting again before the commit and verifies that it is empty. It
 returns no count, grants no table access, and leaves the other retention tasks as they are.
 
+**Proposed closing checks, 2026-12-24.** The dispatcher accepts the same UUID text as `withTenant`, not a
+new kind of tenant connection. Before the call it checks the value it set. After the call it checks the
+clinic, both role names and both timeouts before clearing the clinic at session scope, then reads back
+the empty setting before commit. A failed check rolls back the purge. A rollback restores the setting
+from before the transaction, so the pool must start without a clinic. No failure starts a second call.
+
+**Finishing a deletion and purging its evidence are different operations.** `finishDeletion` can finish
+both rows together. The function of `0078` ages them separately: the artifact by `deleted_at`, the upload
+by both `deleted_at` and `terminal_at`, and the terminal job by `updated_at`. Each clock must be strictly
+more than seven days old. Each table has its own limit of 100. The upload waits for its artifact to go,
+and the job for every upload and artifact to go, even when the last reference goes in that same call.
+The job marker is not a purge condition. Writing it changes the job's clock.
+
 ## Consequences
 
 - Objects of proven evidence are reclaimed within the sweep interval once their job is terminal or their
@@ -102,5 +115,9 @@ returns no count, grants no table access, and leaves the other retention tasks a
   that differs from the recomputed one sends nothing to the store. The ledger is repaired in one place
   only: a terminal job that lost its marker while it still owns evidence gets a due marker again, so the
   ordinary path reaches it.
+- A job kept due by one attempt can still have a `deleted` sibling. The locked step locks that upload
+  before its artifact even to answer `final`. The purge deletes the artifact first. If each waits for
+  the other, PostgreSQL aborts one transaction. Let the failure reach the caller. A fresh purge checks
+  eligibility again; a fresh step leaves the row as `final` or `missing`. Neither needs a store call.
 - The clinic finder, the cursors, the time budget, the interval, the logging of the counts and the
   scheduling of the purge are P4b-3d.

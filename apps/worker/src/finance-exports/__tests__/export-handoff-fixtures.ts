@@ -133,6 +133,9 @@ export function commitTimeline(): {
     async purgeExpired() {
       throw new Error("handoff test must not purge");
     },
+    async purgeInvoicePdfEvidence() {
+      throw new Error("handoff test must not purge invoice PDF evidence");
+    },
     async ping() {
       throw new Error("handoff test must not ping");
     },
