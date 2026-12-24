@@ -154,7 +154,11 @@ describe("receipt PDF delivery", () => {
       fault = error as Error;
     });
     try {
-      expect((await open()).statusCode).toBe(503);
+      const response = await open();
+      expect(response.statusCode).toBe(503);
+      expect(response.json().code).toBe("unknown");
+      expect(response.json().details).toStrictEqual({ code: "pdf_unavailable" });
+      expect(response.headers["content-type"]).not.toBe("application/pdf");
       expect(await audits()).toHaveLength(before);
     } finally {
       fault = undefined;
