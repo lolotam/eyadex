@@ -177,11 +177,15 @@ class ScheduledPdfLoop implements PdfLoop {
   #launch(): void {
     const controller = new AbortController();
     this.#controller = controller;
+    // The drain exists before the turn starts: #run reaches the tick's synchronous part before it
+    // returns its promise, so a tick calling stop() before its first await would otherwise capture
+    // a promise that is already settled, and stop() would return while that tick is still live.
+    let settle!: () => void;
+    this.#settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
     // The pair also observes a rejection nobody awaits, so no turn raises an unhandled rejection.
-    this.#settled = this.#run(controller).then(
-      () => undefined,
-      () => undefined,
-    );
+    void this.#run(controller).then(settle, settle);
   }
 }
 

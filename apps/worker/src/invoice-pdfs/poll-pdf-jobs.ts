@@ -2,7 +2,7 @@ import type { Logger } from "@eyadex/observability";
 
 import type { createPdfJobExecution, PdfJobResult } from "./execute-pdf-job.ts";
 import { PdfClinicCursor, type PdfCursorResult } from "./pdf-clinic-cursor.ts";
-import { PdfLoop, type PdfLoopDeps, type PdfTickResult, type PdfTimers } from "./pdf-loop.ts";
+import { PdfLoop, type PdfTickResult, type PdfTimers } from "./pdf-loop.ts";
 import { pdfLog, pdfLogFailure } from "./pdf-log.ts";
 import {
   PDF_POLL_BUDGET_MS,
@@ -113,7 +113,10 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
     if (visit.answer !== "busy") cursor.advance();
 
     if (execution.phase === "claim threw") {
-      pdfLogFailure(logger, "invoice pdf poll failed", execution.error);
+      // A stop cancels its own claim: that rejection is the stop itself and is never reported.
+      if (!signal.aborted) {
+        pdfLogFailure(logger, "invoice pdf poll failed", execution.error);
+      }
       failedVisits += 1;
     } else if (execution.phase === "execution threw") {
       // A stop cancels its own job: that rejection is the stop itself and is never reported.
@@ -131,7 +134,9 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
         // Containment: new work stops, yet a document outcome already decided is not rewritten.
         pdfLog(logger, "invoice pdf spool cleanup failed", { spoolLeftBehind: true });
         halt();
-      } else if (execution.result.uploadLeftUnresolved) {
+      }
+      // Independent of containment: the evidence alert is never suppressed by a spool failure.
+      if (execution.result.uploadLeftUnresolved) {
         pdfLog(logger, "invoice pdf evidence alert", { uploadLeftUnresolved: true });
       }
     } else if (visit.answer === "empty") {
