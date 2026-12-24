@@ -3,6 +3,8 @@ import { Writable } from "node:stream";
 import { vi } from "vitest";
 import { createLogger } from "@eyadex/observability";
 
+const realSetImmediate = globalThis.setImmediate;
+
 export type PdfTestLogger = ReturnType<typeof createLogger>;
 
 import { WORKER_LOG_EVENTS } from "../../shared/log-events.ts";
@@ -228,8 +230,8 @@ export function makeJobResult(overrides: Partial<PdfJobResult> = {}): PdfJobResu
   } as PdfJobResult;
 }
 
-export async function flushMicrotasks(turns = 6): Promise<void> {
+export async function flushMicrotasks(turns = 2): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
   }
 }

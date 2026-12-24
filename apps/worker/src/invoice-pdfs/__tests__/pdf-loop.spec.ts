@@ -207,8 +207,7 @@ describe("PdfLoop", () => {
     const clock = createClock();
     const harness = createFakeTimers(clock);
     let stopPromise: Promise<void> | undefined;
-    let loop!: PdfLoop;
-    loop = new PdfLoop({
+    const loop: PdfLoop = new PdfLoop({
       tick: async (signal: AbortSignal) => {
         stopPromise = loop.stop();
         expect(signal.aborted).toBe(true);
@@ -222,6 +221,37 @@ describe("PdfLoop", () => {
     harness.fireNext();
     await flushMicrotasks();
     await stopPromise;
+    expect(harness.pending()).toHaveLength(0);
+  });
+
+  it("keeps stop() pending until a tick finishes when stop() is called synchronously before its first await", async () => {
+    const clock = createClock();
+    const harness = createFakeTimers(clock);
+    const deferred = createDeferred<void>();
+    let stopPromise: Promise<void> | undefined;
+    let drained = false;
+
+    const loop: PdfLoop = new PdfLoop({
+      tick: async (signal: AbortSignal) => {
+        stopPromise = loop.stop().then(() => {
+          drained = true;
+        });
+        expect(signal.aborted).toBe(true);
+        await deferred.promise;
+        return { kind: "continue" };
+      },
+      onError: vi.fn(),
+      timers: harness.timers,
+    });
+
+    loop.start();
+    harness.fireNext();
+    await flushMicrotasks();
+    expect(drained).toBe(false);
+
+    deferred.resolve();
+    await stopPromise;
+    expect(drained).toBe(true);
     expect(harness.pending()).toHaveLength(0);
   });
 
