@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createWorkerOwnership } from "../worker.ts";
 import {
   createWorkerShutdown,
   EXTENDED_SHUTDOWN_TIMEOUT_MS,
@@ -13,6 +14,42 @@ import {
   createThrowingLogger,
   createWorkerLogCapture,
 } from "./worker-lifecycle-fixtures.ts";
+
+const basePolicy = (
+  exits: number[],
+  drainMs = SHUTDOWN_TIMEOUT_MS,
+  watchdogMs = SHUTDOWN_WATCHDOG_MS,
+) => ({
+  drainMs,
+  watchdogMs,
+  useProcessExit: true,
+  exit: (code: 0 | 1) => exits.push(code),
+});
+
+const noop = async () => undefined;
+
+const makeHarness = (
+  overrides: {
+    drainMs?: number;
+    watchdogMs?: number;
+    stop?: () => Promise<void>;
+    release?: () => Promise<void>;
+  } = {},
+) => {
+  const logs = createWorkerLogCapture();
+  const fakeTimers = createFakeShutdownTimers();
+  const exits: number[] = [];
+  const policy = basePolicy(exits, overrides.drainMs, overrides.watchdogMs);
+  const shutdown = createWorkerShutdown({
+    logger: logs.logger,
+    policy,
+    stop: overrides.stop ?? noop,
+    closeApplication: noop,
+    release: overrides.release ?? noop,
+    timers: fakeTimers.timers,
+  });
+  return { logs, fakeTimers, exits, policy, shutdown };
+};
 
 describe("worker-shutdown constants and synchronous latch", () => {
   it("exports exact disabled (30s/45s) and enabled (75s/90s) timeout constants", () => {
@@ -29,21 +66,10 @@ describe("worker-shutdown constants and synchronous latch", () => {
     const exits: number[] = [];
     const shutdown = createWorkerShutdown({
       logger: logs.logger,
-      policy: {
-        drainMs: SHUTDOWN_TIMEOUT_MS,
-        watchdogMs: SHUTDOWN_WATCHDOG_MS,
-        useProcessExit: true,
-        exit: (code) => exits.push(code),
-      },
-      stop: async () => {
-        order.push("stop");
-      },
-      closeApplication: async () => {
-        order.push("closeApp");
-      },
-      release: async () => {
-        order.push("release");
-      },
+      policy: basePolicy(exits),
+      stop: async () => void order.push("stop"),
+      closeApplication: async () => void order.push("closeApp"),
+      release: async () => void order.push("release"),
       timers: fakeTimers.timers,
     });
 
@@ -76,19 +102,13 @@ describe("worker-shutdown constants and synchronous latch", () => {
     ["disabled", SHUTDOWN_TIMEOUT_MS, SHUTDOWN_WATCHDOG_MS],
     ["enabled", EXTENDED_SHUTDOWN_TIMEOUT_MS, EXTENDED_SHUTDOWN_WATCHDOG_MS],
   ])("enforces exact %s drain boundary with hung stop()", async (_label, drainMs, watchdogMs) => {
-    const logs = createWorkerLogCapture();
-    const fakeTimers = createFakeShutdownTimers();
-    const exits: number[] = [];
-    const release = vi.fn(async () => undefined);
+    const release = vi.fn(noop);
     const stopDeferred = createDeferred<void>();
-
-    const shutdown = createWorkerShutdown({
-      logger: logs.logger,
-      policy: { drainMs, watchdogMs, useProcessExit: true, exit: (code) => exits.push(code) },
+    const { logs, fakeTimers, exits, shutdown } = makeHarness({
+      drainMs,
+      watchdogMs,
       stop: () => stopDeferred.promise,
-      closeApplication: async () => undefined,
       release,
-      timers: fakeTimers.timers,
     });
     shutdown.startupSettled();
     void shutdown.request("SIGTERM");
@@ -111,18 +131,11 @@ describe("worker-shutdown constants and synchronous latch", () => {
   ])(
     "enforces exact %s watchdog boundary without reset on 2nd signal when startup is stuck",
     async (_label, drainMs, watchdogMs) => {
-      const logs = createWorkerLogCapture();
-      const fakeTimers = createFakeShutdownTimers();
-      const exits: number[] = [];
       const stopDeferred = createDeferred<void>();
-
-      const shutdown = createWorkerShutdown({
-        logger: logs.logger,
-        policy: { drainMs, watchdogMs, useProcessExit: true, exit: (code) => exits.push(code) },
+      const { logs, fakeTimers, exits, shutdown } = makeHarness({
+        drainMs,
+        watchdogMs,
         stop: () => stopDeferred.promise,
-        closeApplication: async () => undefined,
-        release: async () => undefined,
-        timers: fakeTimers.timers,
       });
       void shutdown.request("SIGTERM");
 
@@ -155,15 +168,8 @@ describe("worker-shutdown constants and synchronous latch", () => {
 
     const shutdown = createWorkerShutdown({
       logger: logs.logger,
-      policy: {
-        drainMs: SHUTDOWN_TIMEOUT_MS,
-        watchdogMs: SHUTDOWN_WATCHDOG_MS,
-        useProcessExit: true,
-        exit: (code) => exits.push(code),
-      },
-      stop: async () => {
-        throw new Error(sentinel);
-      },
+      policy: basePolicy(exits),
+      stop: async () => Promise.reject(new Error(sentinel)),
       closeApplication,
       release,
       timers: fakeTimers.timers,
@@ -189,14 +195,9 @@ describe("worker-shutdown constants and synchronous latch", () => {
 
     const shutdown = createWorkerShutdown({
       logger: createThrowingLogger(),
-      policy: {
-        drainMs: SHUTDOWN_TIMEOUT_MS,
-        watchdogMs: SHUTDOWN_WATCHDOG_MS,
-        useProcessExit: true,
-        exit: (code) => exits.push(code),
-      },
-      stop: async () => undefined,
-      closeApplication: async () => undefined,
+      policy: basePolicy(exits),
+      stop: noop,
+      closeApplication: noop,
       release,
       onUncleanShutdown: (signal) => unclean.push(signal),
       timers: fakeTimers.timers,
@@ -218,16 +219,11 @@ describe("worker-shutdown constants and synchronous latch", () => {
 
     const shutdown = createWorkerShutdown({
       logger: logs.logger,
-      policy: {
-        drainMs: SHUTDOWN_TIMEOUT_MS,
-        watchdogMs: SHUTDOWN_WATCHDOG_MS,
-        useProcessExit: true,
-        exit: (code) => exits.push(code),
-      },
+      policy: basePolicy(exits),
       stop: () => {
         throw new Error("sync-stop-boom");
       },
-      closeApplication: async () => undefined,
+      closeApplication: noop,
       release,
       timers: fakeTimers.timers,
     });
@@ -240,5 +236,65 @@ describe("worker-shutdown constants and synchronous latch", () => {
       "worker shutdown started",
       "worker shutdown failed",
     ]);
+  });
+
+  it("waits for all loops via allSettled before closing resources in createWorkerOwnership", async () => {
+    const logs = createWorkerLogCapture();
+    const exits: number[] = [];
+    const slowDeferred = createDeferred<void>();
+    const fastFail = { stop: vi.fn(async () => Promise.reject(new Error("fast-fail"))) };
+    const slowLoop = { stop: vi.fn(() => slowDeferred.promise) };
+    const close = vi.fn(async () => undefined);
+    const ownership = createWorkerOwnership();
+    ownership.keep(fastFail, slowLoop, { close });
+
+    const shutdown = ownership.supervise({
+      logger: logs.logger,
+      policy: basePolicy(exits),
+      application: () => undefined,
+    });
+    shutdown.startupSettled();
+    const done = shutdown.request("SIGTERM");
+
+    expect(slowLoop.stop).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(close).not.toHaveBeenCalled();
+
+    slowDeferred.resolve();
+    await done;
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(exits).toEqual([1]);
+  });
+
+  it("does not log completed after drain timeout when stop later resolves", async () => {
+    const stopDeferred = createDeferred<void>();
+    const { logs, fakeTimers, shutdown } = makeHarness({ stop: () => stopDeferred.promise });
+    shutdown.startupSettled();
+    const done = shutdown.request("SIGTERM");
+
+    await Promise.resolve();
+    await fakeTimers.advanceBy(SHUTDOWN_TIMEOUT_MS);
+    stopDeferred.resolve();
+    await done;
+
+    expect(logs.shutdownLines().map((l) => l["msg"])).toEqual([
+      "worker shutdown started",
+      "worker shutdown timed out",
+    ]);
+    expect(fakeTimers.activeCount()).toBe(0);
+  });
+
+  it("does not call exit(1) prematurely on startup double-failure when release rejects", async () => {
+    const { logs, exits, shutdown } = makeHarness({
+      release: async () => Promise.reject(new Error("release-boom")),
+    });
+    shutdown.startupSettled();
+    await shutdown.request("startup");
+
+    expect(logs.shutdownLines().map((l) => l["msg"])).toEqual([
+      "worker shutdown started",
+      "worker shutdown failed",
+    ]);
+    expect(exits).toEqual([]);
   });
 });

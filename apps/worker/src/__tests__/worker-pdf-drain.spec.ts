@@ -68,7 +68,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       order.push("resources.close");
     });
 
-    let shutdown!: ReturnType<typeof createWorkerShutdown>;
+    const retireRef: { current?: () => void } = {};
     const pdf = createInvoicePdfRuntime({
       env: validPdfEnv(),
       databaseUrls: validPdfDatabaseUrls(),
@@ -78,12 +78,12 @@ describe("end-to-end PDF worker drain and supervision", () => {
       monotonicNow: clock.now,
       wallNow: () => 1_700_000_000_000,
       logger: logs.logger,
-      onRetired: () => shutdown.retire(),
+      onRetired: () => retireRef.current?.(),
       timers: loopTimers.timers,
       openResources: (async () => resources) as never,
     })!;
 
-    shutdown = createWorkerShutdown({
+    const shutdown = createWorkerShutdown({
       logger: logs.logger,
       policy: {
         drainMs: EXTENDED_SHUTDOWN_TIMEOUT_MS,
@@ -104,6 +104,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       },
       timers: shutdownTimers.timers,
     });
+    retireRef.current = () => shutdown.retire();
 
     await startWorker({
       shutdown,
@@ -148,7 +149,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       Object.assign(new Error("pdf_resource_release_failed"), { cause: new Error(sentinel) }),
     );
 
-    let shutdown!: ReturnType<typeof createWorkerShutdown>;
+    const retireRef: { current?: () => void } = {};
     const pdf = createInvoicePdfRuntime({
       env: validPdfEnv(),
       databaseUrls: validPdfDatabaseUrls(),
@@ -158,12 +159,12 @@ describe("end-to-end PDF worker drain and supervision", () => {
       monotonicNow: clock.now,
       wallNow: () => 1_700_000_000_000,
       logger: logs.logger,
-      onRetired: () => shutdown.retire(),
+      onRetired: () => retireRef.current?.(),
       timers: loopTimers.timers,
       openResources: (async () => resources) as never,
     })!;
 
-    shutdown = createWorkerShutdown({
+    const shutdown = createWorkerShutdown({
       logger: logs.logger,
       policy: {
         drainMs: EXTENDED_SHUTDOWN_TIMEOUT_MS,
@@ -176,6 +177,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       release: () => pdf.close(),
       timers: shutdownTimers.timers,
     });
+    retireRef.current = () => shutdown.retire();
 
     await startWorker({
       shutdown,
@@ -228,7 +230,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       uploadLeftUnresolved: false,
     });
 
-    let shutdown!: ReturnType<typeof createWorkerShutdown>;
+    const retireRef: { current?: () => void } = {};
     const pdf = createInvoicePdfRuntime({
       env: validPdfEnv(),
       databaseUrls: validPdfDatabaseUrls(),
@@ -238,12 +240,12 @@ describe("end-to-end PDF worker drain and supervision", () => {
       monotonicNow: clock.now,
       wallNow: () => 1_700_000_000_000,
       logger: logs.logger,
-      onRetired: () => shutdown.retire(),
+      onRetired: () => retireRef.current?.(),
       timers: loopTimers.timers,
       openResources: (async () => resources) as never,
     })!;
 
-    shutdown = createWorkerShutdown({
+    const shutdown = createWorkerShutdown({
       logger: logs.logger,
       policy: {
         drainMs: EXTENDED_SHUTDOWN_TIMEOUT_MS,
@@ -256,6 +258,7 @@ describe("end-to-end PDF worker drain and supervision", () => {
       release: () => pdf.close(),
       timers: shutdownTimers.timers,
     });
+    retireRef.current = () => shutdown.retire();
 
     await startWorker({
       shutdown,

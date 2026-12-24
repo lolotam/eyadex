@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { createLogger, type Logger } from "@eyadex/observability";
 
 import { WORKER_LOG_EVENTS } from "../shared/log-events.ts";
+import type { PdfClaim } from "../invoice-pdfs/ports/pdf-job-store.ts";
 import {
   fakeBlobs,
   fakeDatabase,
@@ -176,8 +177,14 @@ export function createFakeResources() {
     blobs: fakeBlobs(),
     logos: fakeLogos(),
     outbox: fakeOutbox(),
-    finder: { page: vi.fn(async () => []) },
-    store: { claimNext: vi.fn(async () => ({ kind: "empty" as const })) },
+    finder: {
+      page: vi.fn<(after: string | null, limit: number) => Promise<readonly string[]>>(
+        async () => [],
+      ),
+    },
+    store: {
+      claimNext: vi.fn<(clinicId: string) => Promise<PdfClaim>>(async () => ({ kind: "empty" })),
+    },
     ledger: {},
     eligibility: {},
     inputs: {},
@@ -230,7 +237,7 @@ export function createFakeResources() {
         },
       })),
     },
-    ping: vi.fn(async () => undefined),
-    close: vi.fn(async () => undefined),
+    ping: vi.fn<() => Promise<void>>(async () => undefined),
+    close: vi.fn<() => Promise<void>>(async () => undefined),
   };
 }
