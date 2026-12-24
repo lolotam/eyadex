@@ -103,7 +103,12 @@ export interface PdfRuntimeResources {
   readonly scan: PdfEvidenceScan;
   /** نفس `db.ping()`: فحص الجلسة على دور الـ pool المخصوص. */
   ping(): Promise<void>;
-  /** بيقفل المقابض المملوكة مرة واحدة بس، من غير ما يقفل المنصة ولا الـ outbox. */
+  /**
+   * بيقفل المقابض المملوكة مرة واحدة بس (نفس الوعد في كل مرة)، من غير ما يقفل المنصة ولا
+   * الـ outbox. وقت الإقلاع فشل التحرير ما بيكتمش الخطأ الأساسي؛ هنا بيبان.
+   *
+   * @throws Error برمز `pdf_resource_release_failed` لو أي مقبض فشل في القفل
+   */
   close(): Promise<void>;
 }
 
@@ -121,18 +126,23 @@ type OwnedHandles = Partial<OpenedHandles>;
 const settle = (close: () => unknown): Promise<unknown> => Promise.resolve().then(close);
 
 /**
- * بيقفل كل مقبض مملوك اتفتح فعلاً، مرة واحدة، ومستني كل واحد يخلص من غير ما يرمي: فشل
- * التنظيف ما بيكتمش الخطأ الأساسي.
+ * بيقفل كل مقبض مملوك اتفتح فعلاً، مرة واحدة، ومستني كل واحد يخلص قبل ما يحكم: رمي متزامن أو
+ * رفض متأخر الاتنين بيتحسبوا فشل تحرير. لو أي مقبض فشل بيرمي `pdf_resource_release_failed`
+ * ثابتة، من غير سبب خام ولا `AggregateError`، عشان المشرف يعرف إن التصريف ما اكتملش.
  *
  * @param owned المقابض المملوكة اللي اتفتحت
+ * @throws Error برمز `pdf_resource_release_failed` لو أي مقبض فشل في القفل
  */
 async function releaseOwned(owned: OwnedHandles): Promise<void> {
   const { blobs, logos, db } = owned;
-  await Promise.allSettled([
+  const outcomes = await Promise.allSettled([
     blobs === undefined ? undefined : settle(() => blobs.close()),
     logos === undefined ? undefined : settle(() => logos.close()),
     db === undefined ? undefined : settle(() => db.close()),
   ]);
+  if (outcomes.some((outcome) => outcome.status === "rejected")) {
+    throw new Error("pdf_resource_release_failed");
+  }
 }
 
 const createRenderer = (paths: TypstPdfRuntimePaths, executionMs: number): PdfModelRenderer =>
@@ -192,7 +202,8 @@ export async function openPdfRuntimeResources(
     signal.throwIfAborted();
     return composeResources(deps, { db, blobs, logos }, renderer, () => releaseOwned(owned));
   } catch (error) {
-    await releaseOwned(owned);
+    // Rollback only: a handle that failed to close must never replace the error that stopped the start.
+    await releaseOwned(owned).catch(() => undefined);
     throw error;
   }
 }

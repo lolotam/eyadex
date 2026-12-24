@@ -101,6 +101,8 @@ export function createPdfJobPoller(deps: PdfPollDeps): PdfLoop {
         consecutiveFailedCycles += 1;
         return { kind: "sleep", delayMs: pdfBackoffMs(consecutiveFailedCycles) };
       }
+      // A stop that landed while the page was being read claims nothing and counts no wrap.
+      if (signal.aborted) return STOP;
       if (position.kind === "wrapped") return concludeCycle();
       const settled = await settleClinic(position.clinicId, signal);
       if (settled !== undefined) return settled;
