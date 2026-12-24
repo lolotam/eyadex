@@ -1,0 +1,151 @@
+# ADR-0043: Invoice PDF runtime supervision, prerequisites and scheduling
+
+Status: accepted for disabled local implementation and independent review only. Nothing is activated,
+migrated or provisioned; `INVOICE_PDFS_ENABLED` stays `false`, and worker registration lands only in
+the third pull request of P4b-3d.
+Date: 2026-12-24
+Related: ADR-0015 (worker image and shutdown watchdog), ADR-0028 (field cipher), ADR-0038 (job
+ledger and purge function), ADR-0039 (renderer and toolchain), ADR-0040 (artifact sealing), ADR-0041
+(job execution), ADR-0042 (expiry, cleanup and scoped purge), migrations 0077-0078.
+
+## Context
+
+With P4b-3a, P4b-3b and P4b-3c merged, the worker has all invoice PDF execution, cleanup, scanning,
+probe and scoped purge building blocks, but none of them is constructed, verified or scheduled. The
+remaining slice, P4b-3d, spans configuration, a dedicated tenant pool, baseline and native
+prerequisites, clinic discovery, fair multi-cursor scheduling, bounded sanitized diagnostics and
+synchronous shutdown/retirement supervision.
+
+Implementing P4b-3d in one pull request would reach roughly 7,700-8,700 changed lines, exceeding the
+5,000-line ceiling of `CLAUDE.md` §2. It is therefore split into three ordered pull requests before
+any test or code is written:
+
+1. **P4b-3d.1 (PR 1):** configuration, dedicated pool wiring, `pg_catalog` and native prerequisites,
+   `PgPdfClinicFinder`, `.env.example` disabled placeholders and this ADR. Zero worker registration.
+2. **P4b-3d.2 (PR 2):** fair scheduling (`pdf-loop`, `pdf-clinic-cursor`, `pdf-schedule-policy`,
+   `poll-pdf-jobs`, `schedule-pdf-evidence`, `sweepPage`/`scanPage`, `probe-pdf-evidence`,
+   `purge-pdf-evidence`), bounded sanitized diagnostics (`pdf-log`, `log-events.ts`) and volume
+   measurements. Still zero worker registration.
+3. **P4b-3d.3 (PR 3):** lifecycle composition (`invoice-pdfs.ts`), synchronous shutdown supervision
+   (`shared/worker-shutdown.ts`), startup extraction (`shared/start-worker.ts`), `main.ts` and
+   `worker.ts` registration (both kept at 300 lines or fewer), off-baseline `0076` boot proof and
+   container runtime verification (`docker/tests/pdf-worker-runtime.mjs`).
+
+## Decisions
+
+### 1. Disabled by default with a strict boolean switch
+
+`INVOICE_PDFS_ENABLED` is read before any other PDF setting. Only `undefined`, `""` and `"false"`
+disable the runtime (`null`); only literal `"true"` enables it. Every other value — including
+whitespace, `"TRUE"`, `"0"`, `"1"` or non-strings — throws `ConfigurationError("worker",
+["INVOICE_PDFS_ENABLED"])`. A disabled runtime is absent: no pool, S3 client, renderer, filesystem
+probe, readiness entry, timer or extra shutdown budget is created.
+
+Enabled configuration validates:
+
+- `INVOICE_PDF_RENDERER_REVISION` through `pdfTrustedRendererRevision`.
+- `INVOICE_PDF_BLOB_S3_{ENDPOINT,BUCKET,REGION,ACCESS_KEY,SECRET_KEY}` and separate read-only
+  `INVOICE_PDF_LOGO_S3_{ENDPOINT,BUCKET,REGION,ACCESS_KEY,SECRET_KEY}` using a shared strict S3
+  schema (HTTP(S) origin with no userinfo/path/query/fragment, explicit region with no fallback,
+  nonblank un-trimmed credentials). Identical access keys and identical canonical `(origin, bucket)`
+  pairs are rejected.
+- The existing `MEDICAL_MASTER_KEY_V<n>` ring and `MEDICAL_KEY_VERSION` via `fieldCipherFromEnv`,
+  translating `KeyConfigError.variable` into `ConfigurationError` without forwarding its message or
+  reason.
+
+Renderer paths, execution bounds, scheduler budgets, page sizes and pool limits stay constants, not
+environment overrides.
+
+### 2. Dedicated tenant pool without widening `DatabaseOptions`
+
+Only after enabled configuration succeeds, the runtime constructs one dedicated pool:
+
+```ts
+createDatabase({
+  url: databaseUrls.app,
+  role: "eyadex_app",
+  ids,
+  maxConnections: 4,
+  transactionTimeoutMs: 4_000,
+  connectTimeoutSeconds: 2,
+});
+```
+
+Four connections cover execution, heartbeat, maintenance and readiness without sharing the worker's
+30-second app pool. `DatabaseOptions` is not widened (`lockTimeoutMs`, `statementTimeoutMs`,
+`idleTimeoutMs`, `connectionTimeoutMs`, `applicationName` and dispatcher roles remain out of scope).
+`transactionTimeoutMs` limits individual statements and idle-in-transaction waits, not whole
+multi-statement wall-clock duration; its transaction-start deadline is `6,000 ms`.
+
+### 3. Read-only `pg_catalog` baseline check and URL co-location
+
+`verifyPdfDatabase` refuses enabled startup unless all prerequisites match migrations `0077`-`0078`:
+
+- `assertSamePdfDatabase` compares normalized `DATABASE_URL`, `PLATFORM_DATABASE_URL` and
+  `DISPATCHER_DATABASE_URL` (`postgres:`/`postgresql:`, lowercased hostname, `port || "5432"`,
+  decoded database name and optional `host` query parameter). Invalid or mismatched URLs throw
+  `ConfigurationError` naming the three variable names only, with zero URL leakage.
+- Under `db.withNoTenant` (`eyadex_app` with `app.clinic_id = ''`), read-only `pg_catalog` queries
+  verify the three ledger tables (forced RLS, app `SELECT`/`INSERT`, no app `DELETE`, no runtime
+  cross-role `SELECT`, exact mutable-column `UPDATE` lists, `tenant` and `retention` policies), the
+  three `pdf_display_revision` columns (`bigint`, `NOT NULL`, app `SELECT`, no app `UPDATE`), all
+  15 non-internal enabled triggers (`0077` and `0078`, bound to exact functions, `tgtype` and column
+  sets), `public.purge_invoice_pdf_evidence()` (`void`, `SECURITY DEFINER`, `search_path=pg_catalog`,
+  safe NOLOGIN owner `eyadex_pdf_retention` with no memberships, `EXECUTE` for `eyadex_dispatcher`
+  only), `public.invoice_pdf_capacity_change()` (safe NOLOGIN owner `eyadex_pdf_capacity`, no runtime
+  `EXECUTE`) and `public.invoice_pdf_capacity`.
+- Objects are resolved through `pg_class`/`pg_namespace` or `to_regprocedure` so OID-based privilege
+  checks never raise `42P01` on `0076`/`0077`. `eyadex_pdf_retention` existence is checked with
+  `to_regrole` before calling `has_table_privilege`, so isolated `0077` clusters never raise `42704`.
+- All queries were verified allowed by `statement-guard.ts` and executed as real `eyadex_app` LOGIN
+  on PostgreSQL 18.7 (`0078`, `0077` and `0076`).
+- `platform.withNoTenant` runs `SELECT id FROM public.clinics LIMIT 0` and `dispatcher.ping()`
+  proves the dispatcher LOGIN separately without widening `DispatcherOutbox` or executing purge.
+
+### 4. Native prerequisites and progressive ownership
+
+Before starting work, enabled startup verifies:
+
+- Linux core-dump policy via `assertPdfDumpPolicy` from `@eyadex/invoice-pdf/runtime`.
+- Absolute, NUL-free, canonical (`realpath`-equal) trusted paths: `/app/assets/invoice-pdf/render.mjs`
+  plus its sibling modules (`template.mjs`, `bind.mjs`, `page-order.mjs`), `/app/assets/fonts` with
+  `Amiri-Regular.ttf` and `Amiri-Bold.ttf`, executable `/usr/local/bin/typst` and
+  `/usr/local/bin/qpdf-memory`, and searchable non-writable `/pdf-root`.
+- Writable private temporary space under canonical `node:os.tmpdir()`, distinct from `/pdf-root`:
+  `mkdtemp` (`0700` on Linux), exclusive `wx` file (`0600` on Linux), synthetic byte write, close,
+  unlink and `rmdir`. Any partial or cleanup failure fails startup cleanly.
+- One `TypstPdfModelRenderer(WORKER_PDF_PATHS, 30_000)` and separate `S3PdfBlobs` / `S3PdfLogos`
+  clients, awaiting `blobs.verifyBucket(signal)` (unversioned only; no logo listing or synthetic GET).
+
+`openPdfRuntimeResources` checks `signal.aborted` before and after every await, records every owned
+handle immediately, and on error or abort destroys owned clients and closes the dedicated pool once
+via settled cleanup without closing borrowed `platform` or `outbox`, preserving the primary error.
+
+### 5. Fair multi-cursor scheduling, diagnostics and shutdown supervision (PR 2 and PR 3)
+
+- `PgPdfClinicFinder` pages `public.clinics.id` in ascending UUID keyset order (max 25 IDs/page)
+  inside `platform.withNoTenant`, returning IDs only after the transaction resolves. Suspended,
+  expired and finance-disabled clinics remain discoverable so their queued work reaches cancellation.
+- PR 2 introduces `PdfLoop` (non-overlapping serialized ticks with continuation yield and backoff),
+  independent `PdfClinicCursor` instances, `sweepPage`/`scanPage` (keeping full `sweep()`/`scan()`
+  intact), a single-slot poller calling `runNextPdfJob`, read-only probe aggregation and a separate
+  hourly purge loop calling `purgeInvoicePdfEvidence` once per tenant turn.
+- PR 2 adds fixed `log-events.ts` allowlist messages and projects only explicit primitive fields
+  under `invoicePdf`, bounding integers at `9_999_999` (with a `capped` boolean) and forbidding raw
+  errors, causes, SQL, stderr, paths, URLs, IDs, records, buffers or credentials.
+- PR 3 extracts `shared/worker-shutdown.ts` and `shared/start-worker.ts`, keeping `main.ts` and
+  `worker.ts` within 300 lines. Disabled limits stay 30 s drain / 45 s watchdog; enabled limits are
+  75 s drain / 90 s watchdog (requiring externally verified supervisor grace above 90 s before
+  activation). Stop requests latch synchronously, arm one referenced watchdog (including on
+  in-process `retire()` without an external signal), drain all started work via settled promises,
+  and exit `1` under `useProcessExit` on retirement or unclean drain even when racing `SIGTERM`.
+
+## Consequences
+
+- Each PR stays well under the 5,000-line ceiling and is independently verifiable with real
+  PostgreSQL 18.7 LOGIN roles while keeping `INVOICE_PDFS_ENABLED=false`.
+- `verifyPdfDatabase` proves deployed metadata and role boundaries from the app LOGIN, while URL
+  co-location enforces that all three pools target the same normalized database. Actual deployment
+  co-location, IAM logo read scope, conditional PUTs, definitive absence semantics, container stop
+  grace above 90 s, volume measurements and full P5 request-to-download verification remain
+  pre-activation gates.
