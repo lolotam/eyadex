@@ -4,6 +4,7 @@ import { createDatabase, type Database } from "@eyadex/db";
 
 import { PDF_SWEEP_PAGE } from "../domain/pdf-cleanup-delays.ts";
 import { PgPdfExpiryStore } from "../persistence/pg-pdf-expiry.ts";
+import { seedReadyBundles } from "./pdf-bundle-batch-fixtures.ts";
 import {
   readFullArtifact,
   readFullJob,
@@ -108,21 +109,19 @@ describe("PgPdfExpiryStore (A9)", () => {
 
   it("excludes future artifacts, orders oldest first and never starves due rows behind 25 live ones", async () => {
     const world = seedWorld();
-    for (let i = 0; i < 25; i += 1) {
-      seedReadyBundle(world, { expiresInSeconds: 3600 + i * 10 });
-    }
-    const older = seedReadyBundle(world, { expiresInSeconds: -120 });
-    const newer = seedReadyBundle(world, { expiresInSeconds: -30 });
-
+    const seeded = seedReadyBundles(world, [
+      ...Array.from({ length: 25 }, (_, i) => ({ expiresInSeconds: 3600 + i * 10 })),
+      { expiresInSeconds: -120 },
+      { expiresInSeconds: -30 },
+    ]);
     const due = await expiry.dueArtifacts(world.clinicId, PDF_SWEEP_PAGE);
-    expect(due.map((c) => c.artifactId)).toEqual([older.artifactId, newer.artifactId]);
+    expect(due.map((c) => c.artifactId)).toEqual([seeded[25]!.artifactId, seeded[26]!.artifactId]);
   });
 
   it("expires 25 due artifacts in two pages of 20 and 5", async () => {
     const world = seedWorld();
-    for (let i = 0; i < 25; i += 1) {
-      seedReadyBundle(world, { expiresInSeconds: -300 + i });
-    }
+    const specs = Array.from({ length: 25 }, (_, i) => ({ expiresInSeconds: -300 + i }));
+    seedReadyBundles(world, specs);
 
     const firstPage = await expiry.dueArtifacts(world.clinicId, PDF_SWEEP_PAGE);
     expect(firstPage).toHaveLength(20);

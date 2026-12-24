@@ -6,8 +6,9 @@ import { PDF_SWEEP_PAGE } from "../domain/pdf-cleanup-delays.ts";
 import { PgPdfCleanupStore } from "../persistence/pg-pdf-cleanup.ts";
 import { PgPdfScanStore } from "../persistence/pg-pdf-scan.ts";
 import { createPdfEvidenceScan } from "../scan-pdf-evidence.ts";
-import { makeFakeBlobs, readFullUpload, seedReadyBundle } from "./pdf-cleanup-fixtures.ts";
-import { cancelSyntheticActiveJobs, seedWorld, urls } from "./pdf-job-fixtures.ts";
+import { seedReadyBundles } from "./pdf-bundle-batch-fixtures.ts";
+import { makeFakeBlobs, readFullUpload } from "./pdf-cleanup-fixtures.ts";
+import { cancelSyntheticActiveJobs, ownerJson, q, seedWorld, urls } from "./pdf-job-fixtures.ts";
 import {
   seedNonTerminalJob,
   seedUploadAndArtifact,
@@ -39,44 +40,55 @@ afterAll(async () => {
 describe("PgPdfScanStore ordering, paging, isolation and starvation (A9)", () => {
   it("orders by cleanup_due_at ascending, nulls last, and breaks ties by ascending id", async () => {
     const world = seedWorld();
-    const jobId = seedNonTerminalJob(world.clinicId, world.invoiceId, "retry_wait");
     const earliest = "2026-01-01 00:00:00.000000+00";
     const tied = "2026-01-02 00:00:00.123456+00";
-    const [smallerId, largerId] = [randomUUID(), randomUUID()].sort();
+    const jobIdsAsc = Array.from({ length: 8 }, () => randomUUID()).sort();
+    const tiedIdsAsc = Array.from({ length: 8 }, () => randomUUID()).sort();
+    const tiedIdsDesc = [...tiedIdsAsc].reverse();
 
-    // Insert the larger tied id before the smaller tied id to prove the id tie-break.
-    seedUploadWithExactId(world.clinicId, jobId, largerId!, {
-      attempt: 1,
-      state: "unknown",
-      writerStopped: false,
-      cleanupDueAt: tied,
-    });
-    seedUploadWithExactId(world.clinicId, jobId, smallerId!, {
+    // Seed eight distinct retry_wait jobs (within the 10-slot clinic cap) and pair ascending
+    // job ids with descending upload ids so both heap order and (clinic_id, job_id, id)
+    // index order disagree with ascending upload id order.
+    for (const [index, uploadId] of tiedIdsDesc.entries()) {
+      const jobId = seedNonTerminalJob(world.clinicId, world.invoiceId, "retry_wait", {
+        jobId: jobIdsAsc[index]!,
+      });
+      seedUploadWithExactId(world.clinicId, jobId, uploadId, {
+        attempt: 1,
+        state: "unknown",
+        writerStopped: false,
+        cleanupDueAt: tied,
+      });
+    }
+    const nullDue = seedUploadWithExactId(world.clinicId, jobIdsAsc[0]!, randomUUID(), {
       attempt: 2,
-      state: "unknown",
-      writerStopped: false,
-      cleanupDueAt: tied,
-    });
-    const nullDue = seedUploadWithExactId(world.clinicId, jobId, randomUUID(), {
-      attempt: 3,
       state: "unknown",
       writerStopped: false,
       cleanupDueAt: null,
     });
-    const firstDue = seedUploadWithExactId(world.clinicId, jobId, randomUUID(), {
-      attempt: 4,
+    const firstDue = seedUploadWithExactId(world.clinicId, jobIdsAsc[0]!, randomUUID(), {
+      attempt: 3,
       state: "unknown",
       writerStopped: false,
       cleanupDueAt: earliest,
     });
 
-    expect(readFullUpload(world.clinicId, largerId!).cleanup_due_at).toBe(
-      readFullUpload(world.clinicId, smallerId!).cleanup_due_at,
+    const tiedRows = ownerJson<{ id: string; cleanup_due_at: string }[]>(
+      `SELECT id::text, cleanup_due_at::text FROM invoice_pdf_upload_attempts
+        WHERE clinic_id=${q(world.clinicId)}
+          AND cleanup_due_at=${q(tied)}::timestamptz
+        ORDER BY ctid`,
     );
+    expect(tiedRows).toHaveLength(tiedIdsDesc.length);
+    expect(new Set(tiedRows.map((row) => row.cleanup_due_at)).size).toBe(1);
+    const physicalIds = tiedRows.map((row) => row.id);
+    expect(
+      physicalIds,
+      "fixture seeded tied upload rows in ascending id order, so this test cannot distinguish the u.id tie-break from physical order",
+    ).not.toEqual(tiedIdsAsc);
     expect(await scans.dueUnknowns(world.clinicId, PDF_SWEEP_PAGE)).toEqual([
       firstDue,
-      smallerId,
-      largerId,
+      ...tiedIdsAsc,
       nullDue,
     ]);
   });
@@ -114,9 +126,10 @@ describe("PgPdfScanStore ordering, paging, isolation and starvation (A9)", () =>
 
   it("keeps an orphan uploaded row visible behind 25 live ready jobs and deletes it in one scan", async () => {
     const world = seedWorld();
-    for (let i = 0; i < 25; i += 1) {
-      seedReadyBundle(world, { expiresInSeconds: 3600 + i * 10 });
-    }
+    seedReadyBundles(
+      world,
+      Array.from({ length: 25 }, (_, i) => ({ expiresInSeconds: 3600 + i * 10 })),
+    );
     const retryJob = seedNonTerminalJob(world.clinicId, world.invoiceId, "retry_wait");
     const orphanId = seedUploadAndArtifact(world.clinicId, retryJob, {
       attempt: 1,

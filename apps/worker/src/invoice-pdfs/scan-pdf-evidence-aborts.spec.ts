@@ -113,4 +113,31 @@ describe("createPdfEvidenceScan abort checks after listing and restore", () => {
     );
     expect(base.cleanup.jobUploads).not.toHaveBeenCalled();
   });
+
+  it("rejects before restoring the next markerless job when abort lands between visitPdfJob and the next iteration", async () => {
+    const clinicId = randomUUID();
+    const firstJobId = randomUUID();
+    const secondJobId = randomUUID();
+    const reason = new PdfCauseError("pdf_lease_aborted");
+    const controller = new AbortController();
+    const base = makeBase(clinicId, firstJobId, randomUUID());
+    vi.mocked(base.scans.markerlessJobs).mockImplementationOnce(async () => [
+      firstJobId,
+      secondJobId,
+    ]);
+    vi.mocked(base.scans.restoreMarker).mockImplementation(async () => "restored");
+    vi.mocked(base.cleanup.jobUploads).mockImplementation(async () => []);
+    vi.mocked(base.cleanup.settleJob).mockImplementationOnce(async () => {
+      // Abort after settleJob's post-call check and visitPdfJob's return boundary,
+      // landing in the microtask gap before the next loop iteration calls restoreMarker.
+      queueMicrotask(() => queueMicrotask(() => controller.abort(reason)));
+      return { kind: "settled", marker: "cleared", uploads: 0, deleted: 0 };
+    });
+
+    await expect(createPdfEvidenceScan(base).scan(clinicId, controller.signal)).rejects.toBe(
+      reason,
+    );
+    expect(base.scans.restoreMarker).toHaveBeenCalledTimes(1);
+    expect(base.scans.restoreMarker).toHaveBeenCalledWith(clinicId, firstJobId);
+  });
 });
