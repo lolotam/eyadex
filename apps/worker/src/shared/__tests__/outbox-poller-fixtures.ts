@@ -148,6 +148,9 @@ export function countingOutbox(): CountingClaim {
       async purgeExpired() {
         throw new Error("poller must not purge");
       },
+      async purgeInvoicePdfEvidence() {
+        throw new Error("poller must not purge invoice PDF evidence");
+      },
       async ping() {
         throw new Error("poller must not ping");
       },
@@ -201,6 +204,9 @@ export function claimTimeline(options: {
       },
       async purgeExpired() {
         throw new Error("poller must not purge");
+      },
+      async purgeInvoicePdfEvidence() {
+        throw new Error("poller must not purge invoice PDF evidence");
       },
       async ping() {
         throw new Error("poller must not ping");

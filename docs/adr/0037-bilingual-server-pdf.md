@@ -60,6 +60,31 @@ expects seekable input; writing a patient PDF to disk to satisfy it would violat
   synchronous API path. Otherwise use the versioned worker path of the PDF design §4, in a separate
   reviewed slice with its own storage/access tests. Developer timing does not choose placement.
 
+## Model and runtime ownership (P2b)
+
+The root `@eyadex/invoice-pdf` entrypoint owns the pure invoice model builder, header/model
+types and deterministic formatting. It depends only on contracts and never loads process or
+filesystem modules. The explicit `@eyadex/invoice-pdf/runtime` subpath owns the existing bounded
+subprocess mechanics, process-group cleanup and dump-policy refusal. Neither imports API code.
+Tenant reads, authorization, input composition, logo validation and temporary-logo ownership,
+the `render.mjs` script resolution and native/template assets remain in the API. Old API
+model/process paths are compatibility re-exports, preserving `PdfProcessError` and
+`PdfCleanupError` identity.
+This extraction changes no limits, admission, cleanup, failure semantics, fields or arithmetic.
+
+The API dependency closure includes this internal package under `eyadex-runtime`; existing
+Docker workspace build/deploy discovery includes it without new COPY rules. No worker wiring
+or PDF activation is introduced. Native validation, staging, performance and activation HOLD
+remain independent release gates; pure package validation need not wait for native benchmarks.
+
+## Typst orchestration ownership (P2d)
+
+`@eyadex/invoice-pdf/runtime` also owns Typst model rendering orchestration with trusted
+deployment paths and a lazy, single-owner prepared-logo handle. The API adapter resolves its own
+`render.mjs` and retains logo retrieval, validation and temporary-file creation. Native/template
+assets stay API-owned. Root exports remain pure; API/worker activation and performance, crash,
+logo and staging HOLD gates remain unchanged.
+
 ## Consequences
 
 The runtime image gains a pinned native dependency and a reviewed memory adapter. Its build,
@@ -70,3 +95,13 @@ The existing `UnavailableInvoicePdf` remains until the selected correction is re
 production implementation passes its gates. This ADR does not claim successful extraction,
 production PDF availability or staging performance. Receipt sending and a public receipt link are
 outside this decision; receipt PDF access retains `view:payments:*` and its branch/clinic isolation.
+
+## P4b-2: the worker image and the worker reads (ADR-0039)
+
+The worker image now packages this toolchain from the same repository files, with the recipe in
+`build-native.sh` and the launcher entrypoint mandatory because `assertPdfDumpPolicy` fails closed without
+it. The worker owns its own render-input reads under RLS and reuses neither the API reader nor
+`InvoicePdfDocument` (no cross-app import); `invoicePdfModel` stays the single source of the model shape.
+The API's own five-second default, its asset ownership and its synchronous path are unchanged. ADR-0039
+records the worker bound (30 s inside the 60 s job deadline), the failure mapping and the CI checks.
+Release remains HOLD.
