@@ -39,10 +39,25 @@ const ledgerNames = sql.join(
 );
 
 /**
+ * الدور من غير `DELETE` على مستوى الجدول، ومن غير `SELECT` ولا `INSERT` ولا `UPDATE` لا على
+ * الجدول كله ولا على عمود واحد. `has_table_privilege` بيشوف منح الجدول بس وبيرجع
+ * `false` مع `GRANT SELECT (عمود)`، فالتلاتة التانيين بيوقفهم `has_any_column_privilege` بس
+ * (ADR-0043 §3).
+ *
+ * @param role الدور كجزء SQL ثابت: `'eyadex_app'`، أو `to_regrole(...)::oid`، أو `0::oid` لـ `PUBLIC`
+ * @returns الشرطين مربوطين بـ `AND`، وبيقيَّموا على `c.oid`
+ */
+const noTableOrColumnAccess = (role: Query) => sql`
+  NOT has_table_privilege(${role}, c.oid, 'DELETE')
+  AND NOT has_any_column_privilege(${role}, c.oid, 'SELECT,INSERT,UPDATE')`;
+
+/**
  * جداول الدليل التلاتة (0077 و0078): جداول عادية بـ RLS مفروض، `eyadex_app` بيقرا وبيكتب ومن غير
- * `DELETE`، ولا دور تاني من أدوار التشغيل ولا `PUBLIC` عنده أي صلاحية عليها (`SELECT` ولا `INSERT`
- * ولا `UPDATE` ولا `DELETE`)، و`eyadex_pdf_retention` بيقرا وبيمسح بس. الدور ده بيتحل بـ
- * `to_regrole`، فقاعدة 0077 المعزولة بترجع `null` بدل ما ترمي.
+ * `DELETE`، و`eyadex_pdf_retention` بيقرا وبيمسح بس: `SELECT` و`DELETE` على الجدول، ومن غير
+ * `INSERT` ولا `UPDATE` لا على الجدول ولا على أي عمود. وعلى التلاتة: ولا دور تاني من أدوار التشغيل
+ * ولا `PUBLIC` عنده `DELETE` على مستوى الجدول، ولا `SELECT` ولا `INSERT` ولا `UPDATE` لا على الجدول
+ * ولا على أي عمود (`noTableOrColumnAccess`). الدور `eyadex_pdf_retention` بيتحل بـ `to_regrole`،
+ * فقاعدة 0077 المعزولة بترجع `null` بدل ما ترمي.
  */
 const requireLedgerTables = baselineCheck(sql`
   SELECT count(*) = ${LEDGER_TABLES.length} AND count(*) FILTER (WHERE
@@ -50,13 +65,13 @@ const requireLedgerTables = baselineCheck(sql`
     AND has_table_privilege('eyadex_app', c.oid, 'SELECT')
     AND has_table_privilege('eyadex_app', c.oid, 'INSERT')
     AND NOT has_table_privilege('eyadex_app', c.oid, 'DELETE')
-    AND NOT has_table_privilege('eyadex_platform', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege('eyadex_auth', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege('eyadex_dispatcher', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege(0::oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE')
+    AND ${noTableOrColumnAccess(sql`'eyadex_platform'`)}
+    AND ${noTableOrColumnAccess(sql`'eyadex_auth'`)}
+    AND ${noTableOrColumnAccess(sql`'eyadex_dispatcher'`)}
+    AND ${noTableOrColumnAccess(sql`0::oid`)}
     AND has_table_privilege(to_regrole('eyadex_pdf_retention')::oid, c.oid, 'SELECT')
     AND has_table_privilege(to_regrole('eyadex_pdf_retention')::oid, c.oid, 'DELETE')
-    AND NOT has_table_privilege(to_regrole('eyadex_pdf_retention')::oid, c.oid, 'INSERT,UPDATE')
+    AND NOT has_any_column_privilege(to_regrole('eyadex_pdf_retention')::oid, c.oid, 'INSERT,UPDATE')
   ) = ${LEDGER_TABLES.length} AS ok
   FROM pg_class c
   WHERE c.relnamespace = to_regnamespace('public') AND c.relname IN (${ledgerNames})`);
@@ -224,7 +239,7 @@ const requirePrivateFunctions = baselineCheck(sql`
 /**
  * `EXECUTE` من أدوار التشغيل و`PUBLIC`: للمسح `eyadex_dispatcher` بس، ولتعديل السعة ولا حد.
  * الصلاحية بتتقرا من الـ ACL نفسه بعد `aclexplode`، والقائمة الافتراضية (اللي فيها `PUBLIC`)
- * بتتنطب على دالة من غير `proacl`.
+ * بتتطبّق على دالة من غير `proacl`.
  */
 const requireFunctionGrants = baselineCheck(sql`
   SELECT count(*) FILTER (WHERE kind = 'purge' AND grantee = 'eyadex_dispatcher') = 1
@@ -240,21 +255,24 @@ const requireFunctionGrants = baselineCheck(sql`
         CROSS JOIN LATERAL aclexplode(COALESCE(proc.proacl, acldefault('f', proc.proowner))) entry
         WHERE entry.privilege_type = 'EXECUTE') grants`);
 
-/** جدول السعة (0077) موجود، ولا دور تشغيل ولا `PUBLIC` عنده أي صلاحية عليه. */
+/**
+ * جدول السعة (0077) موجود، ولا دور تشغيل ولا `PUBLIC` عنده عليه `DELETE` على مستوى الجدول، ولا
+ * `SELECT` ولا `INSERT` ولا `UPDATE` لا على الجدول ولا على أي عمود (`noTableOrColumnAccess`).
+ */
 const requireCapacityTable = baselineCheck(sql`
   SELECT c.relkind = 'r'
-    AND NOT has_table_privilege('eyadex_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege('eyadex_platform', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege('eyadex_auth', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege('eyadex_dispatcher', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    AND NOT has_table_privilege(0::oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS ok
+    AND ${noTableOrColumnAccess(sql`'eyadex_app'`)}
+    AND ${noTableOrColumnAccess(sql`'eyadex_platform'`)}
+    AND ${noTableOrColumnAccess(sql`'eyadex_auth'`)}
+    AND ${noTableOrColumnAccess(sql`'eyadex_dispatcher'`)}
+    AND ${noTableOrColumnAccess(sql`0::oid`)} AS ok
   FROM pg_class c WHERE c.oid = to_regclass('public.invoice_pdf_capacity')`);
 
 /**
  * قراءات القاموس (`pg_catalog`) اللي بتثبت إن القاعدة على خط الأساس اللي الكود اتكتب له (0077
  * و0078)، قبل ما العامل يمسك أول مهمة PDF (ADR-0043 §3). كلها `SELECT` للقراءة فقط، من غير أي
  * تعديل ولا `set_config`. الكائنات بتتحل بـ OIDs من `pg_class` أو `to_regprocedure`، فالقاعدة
- * الناقصة (0076 أو0077) بترجع صف ناقص أو `null` بدل ما ترمي. `PUBLIC` بيتفحص بصفر، ولا باسمه.
+ * الناقصة (0076 أو 0077) بترجع صف ناقص أو `null` بدل ما ترمي. `PUBLIC` بيتفحص بصفر، ولا باسمه.
  *
  * @param tx معاملة على دور `eyadex_app` من غير عيادة
  * @throws PdfPrerequisiteError بمرحلة `database` لو أي حقيقة مش زي خط الأساس

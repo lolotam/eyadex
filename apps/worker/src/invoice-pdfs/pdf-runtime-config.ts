@@ -137,7 +137,7 @@ export function readPdfRuntimeConfig(env: NodeJS.ProcessEnv): PdfRuntimeConfig |
   try {
     cipher = fieldCipherFromEnv(env);
   } catch (error) {
-    // اسم المتغيّر بس: رسالة `KeyConfigError` وسببه ما بيتعادوش، زي `shared/config.ts`.
+    // اسم المتغيّر بس: رسالة `KeyConfigError` وسببه ما بيتعادوش في `ConfigurationError`.
     if (error instanceof KeyConfigError) throw new ConfigurationError("worker", [error.variable]);
     throw error;
   }
