@@ -25,10 +25,11 @@ rounds), PR 2 was split upfront into `2a` and `2b` to keep each pull request com
 1. **P4b-3d.1 (PR 1, merged as `e7a8bd57` via #221):** configuration, dedicated pool wiring,
    `pg_catalog` and native prerequisites, `PgPdfClinicFinder`, `.env.example` disabled placeholders
    and this ADR. Zero worker registration.
-2. **P4b-3d.2a (PR 2a):** schedule policy (`pdf-schedule-policy.ts`), `PdfClinicCursor`
-   (`pdf-clinic-cursor.ts`), `PdfLoop` (`pdf-loop.ts`), `createPdfJobPoller` (`poll-pdf-jobs.ts`,
-   including retirement and `spoolLeftBehind` containment), and bounded sanitized diagnostics
-   (`pdf-log.ts` and `INVOICE_PDF_LOG_EVENTS` in `shared/log-events.ts`). Zero worker registration.
+2. **P4b-3d.2a (PR 2a, merged as `4d14c896` via #222):** schedule policy (`pdf-schedule-policy.ts`),
+   `PdfClinicCursor` (`pdf-clinic-cursor.ts`), `PdfLoop` (`pdf-loop.ts`), `createPdfJobPoller`
+   (`poll-pdf-jobs.ts`, including retirement and `spoolLeftBehind` containment), and bounded
+   sanitized diagnostics (`pdf-log.ts` and `INVOICE_PDF_LOG_EVENTS` in `shared/log-events.ts`). Zero
+   worker registration.
 3. **P4b-3d.2b (PR 2b):** `sweepPage`/`scanPage`, pre-`settleJob` abort guard,
    `pdf-evidence-lane.ts`, `schedule-pdf-evidence.ts`, `probe-pdf-evidence.ts`,
    `purge-pdf-evidence.ts` and `A2.12` volume/delay measurements. Still zero worker registration.
