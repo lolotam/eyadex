@@ -58,6 +58,12 @@ big-endian length and one field envelope, and a final record that commits the pl
 SHA-256 digest. The ledger stores the plaintext length (`byte_length`) and the sealing version
 (`cipher_key_version`). It does not store the stored length, so a reader never depends on one.
 
+Note added on 2026-12-25 (ADR-0044, P5): the sentence above is about the ledger. The reader does use a
+stored length, taken from the object store's own metadata and required before anything is spooled. It
+bounds the ciphertext spool, and `SealedFile.receive` refuses an object longer or shorter than that
+count. Nothing reads a stored length from the ledger, and the ledger's plaintext length is never used
+as a stored length.
+
 ### Who may write and read
 
 Only the worker seals and uploads, and only through one conditional PUT per allocation (ADR-0038). Only

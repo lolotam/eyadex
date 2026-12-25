@@ -43,7 +43,12 @@ export class SealedFile {
     }
   }
 
-  /** Copy an existing encrypted object without decrypting or collecting it in memory. */
+  /**
+   * Copy an existing encrypted object without decrypting or collecting it in memory.
+   *
+   * @param onCleanupFailure called at most once when a failed receive leaves its spool behind; the error
+   *   that failed the receive is still the one thrown
+   */
   static async receive(
     source: Readable,
     cipher: FileCipher,
@@ -51,6 +56,7 @@ export class SealedFile {
     ref: FieldRef,
     signal: AbortSignal,
     expectedStoredLength?: number,
+    onCleanupFailure?: () => void,
   ): Promise<SealedFile> {
     if (!(source instanceof Readable)) throw new TypeError("sealed_file_source_not_cancellable");
     const cancel = () => {
@@ -91,7 +97,17 @@ export class SealedFile {
       result.#finished = true;
       return result;
     } catch (error) {
-      await result?.dispose();
+      try {
+        await result?.dispose();
+      } catch {
+        // A spool left on disk must be reported, and what failed first must stay the error thrown: the
+        // caller could not tell a tampered object from a file cleanup could not remove.
+        try {
+          onCleanupFailure?.();
+        } catch {
+          // The hook is the caller's; its own failure must not hide that error either.
+        }
+      }
       throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
