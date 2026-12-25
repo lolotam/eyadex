@@ -1,8 +1,8 @@
 # ADR-0044: Authenticated invoice PDF request, status and download (P5)
 
-Status: proposed for disabled implementation and independent review. Nothing is activated, migrated
-or provisioned; `INVOICE_PDFS_ENABLED` stays `false`, and the API reads nothing from storage until
-the download slice lands.
+Status: proposed for disabled implementation and independent review; that implementation is merged
+(2026-12-25). Nothing is activated, migrated or provisioned; `INVOICE_PDFS_ENABLED` stays `false`,
+and the API reads nothing from storage while the switch is `false`.
 Date: 2026-12-25
 Related: ADR-0037 (bilingual server PDF), ADR-0038 (job ledger), ADR-0039 (worker renderer), ADR-0040 (artifact sealing),
 ADR-0041 (job execution), ADR-0042 (expiry and cleanup), ADR-0043 (runtime supervision), PR #182
@@ -98,14 +98,17 @@ of PR #182 stays a detail of the 503 `unknown` answer.
 Fastify's `exposeHeadRoutes` defaults to `true`, which runs every `GET` handler for a `HEAD` request
 and drops the body. For a download that would write an audit row for a document nobody received. The
 P5 routes refuse `HEAD` with 404 before any guard. Other routes keep their behaviour and are tracked
-by #230.
+by #230 (update of 2026-12-25: #230 is closed, the export download and the receipt PDF refuse `HEAD`
+since #257, and the remaining routes are #259, whose fix #261 waits for the owner's decision on its
+staging check).
 
 ### 11. No schema change
 
 The ledger already binds upload, job, artifact, source identity and expiry, and clinic idempotency
 keys already exist. P5 adds no migration, column, grant, secret ring or background cancellation. It
-lands as five disabled pull requests: status, request, typed errors with the bounded reader, the
-download, and the production composition.
+landed on 2026-12-25 as seven disabled pull requests, the download and the composition each split in
+two: status #240, request #246, typed errors and the bounded reader #242, the download #253 and
+#254, and the production composition #247 and #252.
 
 ## Consequences
 
