@@ -13,7 +13,7 @@ import type { BillingPatientReader } from "../ports/billing-patients.ts";
 import type { InvoicePdfAccessReader } from "../ports/invoice-pdf-access.ts";
 import { invoiceVisible } from "./invoice-visible.ts";
 
-/** الفاتورة بعد التفويض: مراجعها وفرعها وإصدارها، زي ما اتقرا من غير قفل. */
+/** الفاتورة بعد التفويض: مراجعها وفرعها وإصدارها ورقمها، زي ما اتقرا من غير قفل. */
 export interface InvoicePdfTarget {
   readonly clinicId: string;
   readonly invoiceId: string;
@@ -21,6 +21,8 @@ export interface InvoicePdfTarget {
   readonly branchId: string;
   readonly status: string;
   readonly version: number;
+  /** `invoices.number`: اسم ملف الـ PDF المسلَّم، من نفس قراءة الرأس ومش قراءة تانية. */
+  readonly number: string;
 }
 
 /**
@@ -72,6 +74,7 @@ export class InvoicePdfAccess {
       branchId: head.branchId,
       status: head.status,
       version: head.version,
+      number: head.number,
     };
   }
 

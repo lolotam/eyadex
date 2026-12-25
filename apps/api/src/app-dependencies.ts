@@ -1,7 +1,8 @@
 import type { IdGenerator } from "@eyadex/ids";
 import type {
-  InvoicePdfRenderer,
+  InvoicePdfDownloadRuntime,
   InvoicePdfModelRenderer,
+  InvoicePdfRenderer,
   ReceiptPdfRenderer,
   ReportExportRuntime,
 } from "./modules/billing/index.ts";
@@ -63,4 +64,10 @@ export interface AppDependencies extends WhatsappDependencies {
    * Production never sets it before pull request D.
    */
   readonly invoicePdfRequest?: { readonly rendererRevision: string } | undefined;
+  /**
+   * Test-only: enables the private download of this app instance (`GET /v1/invoices/:id/pdf`) with this
+   * trusted renderer revision and encrypted-object store. Absent, the route keeps the legacy render.
+   * Production never sets it before the activation pull request.
+   */
+  readonly invoicePdfDownload?: InvoicePdfDownloadRuntime | undefined;
 }
