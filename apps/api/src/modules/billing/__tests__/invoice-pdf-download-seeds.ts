@@ -241,3 +241,39 @@ export async function setArtifactState(
     SELECT state FROM invoice_pdf_artifacts WHERE clinic_id = ${clinicId} AND id = ${artifactId}`;
   expect(row?.state).toBe(state);
 }
+
+/** Mirrors `PgPdfExpiryStore.expire` (job then artifact, two statements) with a read-back. */
+export async function expireJobBundle(
+  owner: Sql | TransactionSql,
+  input: {
+    clinicId: string;
+    jobId: string;
+    uploadId: string;
+    artifactId: string;
+    expiresAt: string;
+  },
+) {
+  const jobRows = await (owner as Sql)<{ id: string }[]>`
+    UPDATE invoice_pdf_jobs
+       SET status = 'expired', ready_until = NULL, cleanup_due_at = clock_timestamp()
+     WHERE clinic_id = ${input.clinicId} AND id = ${input.jobId}
+       AND status = 'ready' AND ready_until = ${input.expiresAt}::text::timestamptz
+     RETURNING id`;
+  expect(jobRows).toHaveLength(1);
+  const artifactRows = await (owner as Sql)<{ id: string }[]>`
+    UPDATE invoice_pdf_artifacts
+       SET state = 'expired'
+     WHERE clinic_id = ${input.clinicId} AND job_id = ${input.jobId} AND id = ${input.artifactId}
+       AND state = 'ready' AND upload_id = ${input.uploadId}
+     RETURNING id`;
+  expect(artifactRows).toHaveLength(1);
+  const [job] = await (owner as Sql)<
+    { status: string; ready_until: string | null; cleanup_due: boolean }[]
+  >`SELECT status, ready_until::text, (cleanup_due_at IS NOT NULL) AS cleanup_due
+      FROM invoice_pdf_jobs WHERE clinic_id = ${input.clinicId} AND id = ${input.jobId}`;
+  const [artifact] = await (owner as Sql)<{ state: string }[]>`
+    SELECT state FROM invoice_pdf_artifacts
+     WHERE clinic_id = ${input.clinicId} AND id = ${input.artifactId}`;
+  expect(job).toEqual({ status: "expired", ready_until: null, cleanup_due: true });
+  expect(artifact).toEqual({ state: "expired" });
+}

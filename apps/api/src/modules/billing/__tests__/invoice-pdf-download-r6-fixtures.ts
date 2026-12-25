@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 
 import type { Database, Tx } from "@eyadex/db";
+import type { IdGenerator } from "@eyadex/ids";
 import { fieldCipherFromEnv } from "@eyadex/secrets";
 import { expect, vi } from "vitest";
 
@@ -73,6 +74,7 @@ export async function setupR6(
     secondHeadNumber?: string;
     stillLive?: () => Promise<boolean>;
     afterPass2Commit?: () => void;
+    ids?: IdGenerator;
     objectsGet?: (
       key: string,
       signal: AbortSignal,
@@ -167,7 +169,7 @@ export async function setupR6(
     state,
     runtime: { rendererRevision: "test-v1", objects },
     clock: { now: () => NOW },
-    ids: { newId: () => AUDIT_ID },
+    ids: options.ids ?? { newId: () => AUDIT_ID },
     cipher: fieldCipherFromEnv({ MEDICAL_KEY_VERSION: "1", MEDICAL_MASTER_KEY_V1: material[1]! }),
     reads,
   });
