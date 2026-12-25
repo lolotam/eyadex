@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from "@nestjs/common";
 import type { Database } from "@eyadex/db";
 import { systemUuidV7 } from "@eyadex/ids";
+import type { Logger } from "@eyadex/observability";
 
 import { blobStoreFromEnv } from "../../shared/blob/blob-store-config.ts";
 import type { BlobStore } from "../../shared/blob/blob-store.ts";
@@ -53,6 +54,7 @@ import type { BillingInvoiceNotifier } from "./ports/billing-notifier.ts";
 import type { BillingPatientReader } from "./ports/billing-patients.ts";
 import type { InvoicePdfRenderer } from "./ports/invoice-pdf.ts";
 import type { InvoicePdfModelRenderer } from "./ports/invoice-pdf-model.ts";
+import type { InvoicePdfDownloadRuntime } from "./ports/invoice-pdf-download.ts";
 import type { PdfHeaderRevisions, PdfPatientRevision } from "./ports/pdf-display-revisions.ts";
 import type { BillingAppointmentReader, BillingVisitReader } from "./ports/billing-sources.ts";
 import {
@@ -119,6 +121,8 @@ export class BillingModule {
    * @param modelPdf راسم النموذج للاختبارات؛ لا يفعّل الرسم في إعداد التشغيل الافتراضي
    * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF (الاختبارات بس)؛ غايبه = المسار
    *   عاطل وبيرد 503 بعلامة `pdf_unavailable`
+   * @param invoicePdfDownload بيئة التسليم الخاص (الاختبارات بس)؛ غايبه = التنزيل بيفضل على الرسم القديم
+   * @param logger لوج التطبيق الآمن لتنبيه تنظيف القارئ الثابت؛ لازم مع التسليم ومش مستخدم غير معاه
    * @returns الموديول
    */
   static forRoot(
@@ -129,7 +133,13 @@ export class BillingModule {
     receiptPdf?: ReceiptPdfRenderer,
     invoicePdfStatus?: { readonly rendererRevision: string },
     invoicePdfRequest?: { readonly rendererRevision: string },
+    invoicePdfDownload?: InvoicePdfDownloadRuntime,
+    logger?: Pick<Logger, "error">,
   ): DynamicModule {
+    // The download's one alert has nowhere to go without the safe logger: a wiring mistake fails the boot.
+    if (invoicePdfDownload !== undefined && logger === undefined) {
+      throw new Error("invoice pdf download needs the app logger");
+    }
     // One renderer for the invoice page and the patient's link (spec §3.3, §8 rule 16).
     const blobs = blobStore ?? blobStoreFromEnv(process.env);
     return {
@@ -163,7 +173,14 @@ export class BillingModule {
             patientRevision,
             headerRevisions,
           },
-          { invoicePdf, modelPdf, status: invoicePdfStatus, request: invoicePdfRequest },
+          {
+            invoicePdf,
+            modelPdf,
+            status: invoicePdfStatus,
+            request: invoicePdfRequest,
+            download: invoicePdfDownload,
+          },
+          logger ?? { error: () => undefined },
         ),
         ...(exports === undefined
           ? []

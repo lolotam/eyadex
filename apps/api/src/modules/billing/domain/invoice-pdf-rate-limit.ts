@@ -77,3 +77,38 @@ export function invoicePdfRequestLimitRules(ids: {
     },
   ];
 }
+
+const DOWNLOAD_WINDOW_MS = 60_000;
+const DOWNLOAD_PER_USER = 10;
+const DOWNLOAD_PER_CLINIC = 100;
+
+const DOWNLOAD_ROUTE = "invoice-pdf-download";
+
+/**
+ * بُعدا العدّ لمسار التسليم بالترتيب: المستخدم جوه عيادته الأول (10 في الدقيقة)، وبعده العيادة (100).
+ * المسار بيقرا من المخزن وبيفتح ملف، فحدّه أضيق من الحالة والطلب؛ والترتيب ولسببه زي مسار الحالة.
+ * بيتعدّ مرة واحدة بعد الـ guard والتحقق من شكل الطلب وقبل أي قراءة، واسم المسار
+ * (`invoice-pdf-download`) منفصل عن مساري الحالة والطلب، فالنداء على مسار ما بيتعدّش على التاني.
+ *
+ * @param ids العيادة والمستخدم الموثوقان
+ * @returns البُعدين بالترتيب
+ */
+export function invoicePdfDownloadLimitRules(ids: {
+  readonly clinicId: string;
+  readonly userId: string;
+}): readonly InvoicePdfLimitRule[] {
+  return [
+    {
+      route: DOWNLOAD_ROUTE,
+      dimension: "user",
+      value: `${ids.clinicId}:${ids.userId}`,
+      limit: { max: DOWNLOAD_PER_USER, windowMs: DOWNLOAD_WINDOW_MS },
+    },
+    {
+      route: DOWNLOAD_ROUTE,
+      dimension: "clinic",
+      value: ids.clinicId,
+      limit: { max: DOWNLOAD_PER_CLINIC, windowMs: DOWNLOAD_WINDOW_MS },
+    },
+  ];
+}

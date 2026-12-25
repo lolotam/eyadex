@@ -1,6 +1,7 @@
 import type { Provider } from "@nestjs/common";
 import type { Database } from "@eyadex/db";
 import { systemUuidV7 } from "@eyadex/ids";
+import type { Logger } from "@eyadex/observability";
 
 import type { BlobStore } from "../../shared/blob/blob-store.ts";
 import { DATABASE } from "../../shared/database.provider.ts";
@@ -12,9 +13,11 @@ import { PgInvoicePdfState } from "./persistence/pg-invoice-pdf-state.ts";
 import type { BillingPatientReader } from "./ports/billing-patients.ts";
 import type { InvoicePdfHeaderReader, InvoicePdfModelRenderer } from "./ports/invoice-pdf-model.ts";
 import type { InvoicePdfAccessReader } from "./ports/invoice-pdf-access.ts";
+import type { InvoicePdfDownloadRuntime } from "./ports/invoice-pdf-download.ts";
 import type { InvoicePdfRenderer } from "./ports/invoice-pdf.ts";
 import type { PdfHeaderRevisions, PdfPatientRevision } from "./ports/pdf-display-revisions.ts";
 import { invoicePdfRequestLimitRules } from "./domain/invoice-pdf-rate-limit.ts";
+import { invoicePdfDownloadProviders } from "./invoice-pdf-download-providers.ts";
 import {
   INVOICE_PDF_RATE_LIMIT,
   INVOICE_PDFS,
@@ -153,10 +156,13 @@ function invoicePdfRequestProviders(
 
 /**
  * The invoice PDF providers of the billing module: one renderer for the invoice page and the patient's
- * link (spec §3.3), and the status route, off unless a trusted renderer revision is supplied.
+ * link (spec §3.3), the status and request routes, each off unless a trusted renderer revision is
+ * supplied, and the private download (ADR-0044 §5), off unless its runtime is supplied.
  *
  * @param adapters the adapters billing.module.ts constructed for these providers
- * @param runtime what a test may inject: a renderer, a model renderer, and the enabled status route
+ * @param runtime what a test may inject: a renderer, a model renderer, and the enabled status, request
+ *   and download routes
+ * @param logger the app's safe logger, for the download's one fixed cleanup alert
  * @returns the Nest providers
  */
 export function invoicePdfProviders(
@@ -166,7 +172,9 @@ export function invoicePdfProviders(
     readonly modelPdf?: InvoicePdfModelRenderer | undefined;
     readonly status?: { readonly rendererRevision: string } | undefined;
     readonly request?: { readonly rendererRevision: string } | undefined;
+    readonly download?: InvoicePdfDownloadRuntime | undefined;
   },
+  logger: Pick<Logger, "error">,
 ): Provider[] {
   return [
     {
@@ -210,5 +218,7 @@ export function invoicePdfProviders(
     },
     ...invoicePdfStatusProviders(adapters, runtime.status),
     ...invoicePdfRequestProviders(adapters, runtime.request),
+    // Absent, this is empty: the download, its limiter and its cipher injection are not bound at all.
+    ...invoicePdfDownloadProviders(adapters, runtime.download, logger),
   ];
 }

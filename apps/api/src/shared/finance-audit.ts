@@ -74,3 +74,20 @@ export async function writeFinanceAudit(tx: Tx, entry: FinanceAccessEntry): Prom
           ${JSON.stringify(details)}::jsonb, ${entry.createdAt.toISOString()}::timestamptz)`,
   );
 }
+
+/**
+ * بيتأكد إن صف تدقيق معيّن اتكتب فعلاً، بقراءة واحدة بلا قفل جوه معاملة العيادة. الغرض الوحيد له هو
+ * التسوية لما تأكيد الـ commit يضيع: القرار يتعمل على الصف نفسه، مش على افتراض إن الـ commit اترد.
+ * النتيجة عمرها ما بتتسجل ومعاها المعرّف.
+ *
+ * @param tx الـ transaction جوه `withTenant(clinicId)`
+ * @param clinicId العيادة اللي الصف بتاعها
+ * @param id معرّف الصف اللي الـ use case ولّده
+ * @returns صح لو الصف موجود
+ */
+export async function financeAuditExists(tx: Tx, clinicId: string, id: string): Promise<boolean> {
+  const rows = await tx.execute(
+    sql`SELECT 1 FROM audit_log WHERE clinic_id = ${clinicId} AND id = ${id}`,
+  );
+  return rows.length > 0;
+}
