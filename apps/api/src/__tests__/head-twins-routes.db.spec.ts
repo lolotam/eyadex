@@ -17,23 +17,31 @@ import { MemoryBlobStore } from "../shared/blob/memory-blob-store.ts";
 const REDIS_URL = redisDbUrl(11);
 
 interface RouteRow {
-  readonly path: string;
+  readonly route: string;
   readonly methods: string[];
 }
 
-function parsePrintRoutes(output: string): RouteRow[] {
+function parsePrintRoutes(output: string): { rows: RouteRow[]; unparsed: string[] } {
   const rows: RouteRow[] = [];
+  const unparsed: string[] = [];
   for (const line of output.split("\n")) {
-    const match = /(\/[^\s(]*)\s+\(([^)]+)\)\s*$/.exec(line);
-    if (match === null) continue;
-    const path = match[1]!;
+    if (line.trim() === "") continue;
+    // Match every tree line regardless of prefix: Fastify prints catch-alls like `*` and
+    // split radix suffixes like `dicines` or `-patients` without a leading `/`.
+    const stripped = line.replace(/^[\s│├└─]+/, "");
+    const match = /^(.+?)\s+\(([^)]+)\)\s*$/.exec(stripped);
+    if (match === null) {
+      unparsed.push(line);
+      continue;
+    }
+    const route = match[1]!;
     const methods = match[2]!
       .split(",")
       .map((m) => m.trim())
       .filter((m) => m !== "");
-    rows.push({ path, methods });
+    rows.push({ route, methods });
   }
-  return rows;
+  return { rows, unparsed };
 }
 
 let redis: Redis;
@@ -59,14 +67,14 @@ afterAll(async () => {
 describe("Fastify HEAD twin route table (issue #259)", () => {
   it("registers HEAD only for GET /v1/health so future @Get routes stay safe by default", () => {
     const tree = h.app.getHttpAdapter().getInstance().printRoutes({ commonPrefix: false });
-    const rows = parsePrintRoutes(tree);
+    const { rows, unparsed } = parsePrintRoutes(tree);
     const getRows = rows.filter((row) => row.methods.includes("GET"));
     const headRows = rows.filter((row) => row.methods.includes("HEAD"));
 
+    expect(unparsed).toEqual([]);
     expect(getRows.length).toBeGreaterThan(0);
-    expect(
-      headRows.map((row) => ({ path: row.path, hasGet: row.methods.includes("GET") })),
-    ).toEqual([{ path: "/v1/health", hasGet: true }]);
+    // Only /v1/health answers HEAD; any other line naming HEAD fails here.
+    expect(headRows).toEqual([{ route: "/v1/health", methods: ["GET", "HEAD"] }]);
   });
 
   // Green before the fix, on the twin Fastify made; it must stay green on the declared route.
