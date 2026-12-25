@@ -78,6 +78,9 @@ export async function rawHttpPost(
       socket.write(lines.join("\r\n"));
       socket.write(payload);
     });
+    socket.setTimeout(5_000, () => {
+      socket.destroy(new Error("rawHttpPost timed out waiting for response"));
+    });
     const chunks: Buffer[] = [];
     socket.on("data", (chunk) => chunks.push(chunk));
     socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));

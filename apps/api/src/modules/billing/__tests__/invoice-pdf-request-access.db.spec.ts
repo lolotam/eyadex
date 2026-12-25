@@ -55,10 +55,10 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 describe("POST /v1/invoices/:id/pdf access refusal order", () => {

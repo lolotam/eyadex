@@ -64,11 +64,11 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  for (const fc of fillerClinics) await releaseLiveJobs(h.owner, fc.clinicId, fc.jobIds);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (h) for (const fc of fillerClinics) await releaseLiveJobs(h.owner, fc.clinicId, fc.jobIds);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 describe("invoice PDF admission capacity and rollback (P11)", () => {

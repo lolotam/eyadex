@@ -75,11 +75,11 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await releaseLiveJobs(h.owner, otherC.clinicId);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (h && otherC) await releaseLiveJobs(h.owner, otherC.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 const genOf = () =>

@@ -64,10 +64,10 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 const genOf = () =>
@@ -167,7 +167,7 @@ describe("invoice PDF request evidence, key payload and locked version proofs", 
       await h.owner`INSERT INTO clinic_idempotency_keys
         (clinic_id, id, scope, key, request_hash, response, created_at)
         VALUES (${C.clinicId}, ${randomUUID()}, ${`invoice:pdf:${C.admin.userId}`},
-          ${key}, ${hash}, ${JSON.stringify(response)}::jsonb, now())`;
+          ${key}, ${hash}, ${JSON.stringify(response)}::text::jsonb, now())`;
       const res = await requestPost(h, requestUrl(invoiceD.id), {
         cookie: C.admin.cookie,
         idempotencyKey: key,
@@ -189,6 +189,7 @@ describe("invoice PDF request evidence, key payload and locked version proofs", 
     const heldPromise = new Promise<void>((r) => (lockHeld = r));
     const releasePromise = new Promise<void>((r) => (releaseLock = r));
     let blockerPid = 0;
+    let pending: Promise<Awaited<ReturnType<typeof requestPost>>> | undefined;
 
     const lockTx = blocker.begin(async (tx) => {
       const [pidRow] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -202,7 +203,7 @@ describe("invoice PDF request evidence, key payload and locked version proofs", 
 
     try {
       await heldPromise;
-      const pending = requestPost(h, requestUrl(invoiceD.id), {
+      pending = requestPost(h, requestUrl(invoiceD.id), {
         cookie: C.admin.cookie,
         idempotencyKey: freshKey(),
       });
@@ -216,6 +217,7 @@ describe("invoice PDF request evidence, key payload and locked version proofs", 
       expect(jobs[0]!.invoiceVersion).toBe(targetVersion);
     } finally {
       releaseLock();
+      await pending?.catch(() => undefined);
       await lockTx.catch(() => undefined);
       await blocker.end();
     }

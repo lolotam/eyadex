@@ -23,7 +23,6 @@ import {
 import {
   clearInvoiceJobs,
   clearStatusRateKeys,
-  listStatusRateKeys,
   openStatusHarness,
   redisDbUrl,
   statusGet,
@@ -69,47 +68,18 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await clearRequestRateKeys(redis);
-  await clearStatusRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (redis) await clearStatusRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
-
-/**
- * Probes one request so the fixed 60s window key exists; if remaining TTL is shorter than
- * `minTtlMs`, waits for that key to expire (bounded) before clearing and starting the test.
- */
-async function ensureWindowRoom(
-  listKeys: () => Promise<string[]>,
-  clearKeys: () => Promise<void>,
-  probe: () => Promise<unknown>,
-  minTtlMs: number,
-): Promise<void> {
-  await probe();
-  const keys = await listKeys();
-  let shortest = Infinity;
-  for (const key of keys) {
-    const ttl = await redis.pttl(key);
-    if (ttl > 0 && ttl < shortest) shortest = ttl;
-  }
-  if (shortest < minTtlMs) {
-    await new Promise((resolve) => setTimeout(resolve, shortest + 100));
-  }
-  await clearKeys();
-}
 
 describe("invoice PDF request rate limiter", () => {
   it("refuses the 11th call of one member with 429 rate_limited and Retry-After 1..60, counting replays", async () => {
     const key = freshKey();
-    await ensureWindowRoom(
-      () => listRequestRateKeys(redis),
-      () => clearRequestRateKeys(redis),
-      () => requestPost(h, requestUrl(invoice.id), { cookie: C.admin.cookie, idempotencyKey: key }),
-      10_000,
-    );
     for (let i = 1; i <= 10; i++) {
-      // Reuse the same key for most calls to confirm replays are counted.
+      // First call creates the key; calls 2..10 replay it and are counted toward the limit.
       const res = await requestPost(h, requestUrl(invoice.id), {
         cookie: C.admin.cookie,
         idempotencyKey: key,
@@ -131,16 +101,6 @@ describe("invoice PDF request rate limiter", () => {
   });
 
   it("refuses the 101st call of a clinic across members with 429 rate_limited", async () => {
-    await ensureWindowRoom(
-      () => listRequestRateKeys(redis),
-      () => clearRequestRateKeys(redis),
-      () =>
-        requestPost(h, requestUrl(invoice.id), {
-          cookie: C.admin.cookie,
-          idempotencyKey: freshKey(),
-        }),
-      20_000,
-    );
     // 10 members x 10 calls = 100 allowed calls without tripping any per-user limit.
     for (let m = 0; m < 10; m++) {
       const member = clinicMembers[m]!;
@@ -169,13 +129,6 @@ describe("invoice PDF request rate limiter", () => {
 
   it("keeps request and status limits separate and stores only HMAC keys", async () => {
     const reqKey = freshKey();
-    await ensureWindowRoom(
-      () => listRequestRateKeys(redis),
-      () => clearRequestRateKeys(redis),
-      () =>
-        requestPost(h, requestUrl(invoice.id), { cookie: C.admin.cookie, idempotencyKey: reqKey }),
-      10_000,
-    );
     for (let i = 1; i <= 10; i++) {
       expect(
         (
@@ -202,12 +155,6 @@ describe("invoice PDF request rate limiter", () => {
 
     await clearRequestRateKeys(redis);
     await clearStatusRateKeys(redis);
-    await ensureWindowRoom(
-      () => listStatusRateKeys(redis),
-      () => clearStatusRateKeys(redis),
-      () => statusGet(h, `/v1/invoices/${invoice.id}/pdf/status`, { cookie: C.admin.cookie }),
-      15_000,
-    );
     for (let i = 1; i <= 60; i++) {
       expect(
         (await statusGet(h, `/v1/invoices/${invoice.id}/pdf/status`, { cookie: C.admin.cookie }))
