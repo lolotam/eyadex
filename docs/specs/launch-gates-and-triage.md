@@ -20,13 +20,14 @@ The acceptance checklists are in [launch-acceptance-checklists.md](launch-accept
   unchecked until the production dump itself has been restored.
 - Still not recorded: a scheduled production backup command with its destination and retention
   (only "a daily Dokploy backup" is stated; "keeping 7" is written for staging only).
-- Restore drill, on an isolated database or host and never on production:
+- Proposed restore drill, on an isolated database or host and never on production:
   1. Take a fresh dump and its roles file; record both sizes and the SHA of each.
   2. `pg_restore -l` the archive and keep the listing.
-  3. Initialise the isolated cluster under a superuser name that is not among the roles, apply
-     the roles file there, create an empty database and restore with `pg_restore`, keeping owners
-     and privileges. `--no-owner --no-privileges` restores the rows without any grant: right for
-     counting, wrong for a copy that anything runs on.
+  3. Initialise the isolated cluster under a superuser name that is not among the roles; apply
+     the roles file there (`psql --single-transaction -v ON_ERROR_STOP=1 -f`); create an empty
+     database owned by the migration owner and restore with `pg_restore --exit-on-error`, keeping
+     owners and privileges. `--no-owner --no-privileges` restores the rows without any grant:
+     right for counting, wrong for a copy that anything runs on.
   4. Compare row counts of `clinics`, `patients`, `invoices`, `payments` and `audit_log` between
      the source and the restored copy, read-only on the source.
   5. Run `db/sql/0022_revoke_temporary.sql` on the copy as its owner: a dump of one database does
