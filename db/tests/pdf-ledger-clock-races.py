@@ -1,12 +1,14 @@
 """Clocks and retention predicates must be evaluated after serialization."""
 import concurrent.futures
 import importlib.util
-import json
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
+# No bytecode cache: a run refused for a missing target leaves nothing behind, not even a __pycache__.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('lifecycle', Path(__file__).with_name('pdf-ledger-transitions.py'))
 t = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(t)
@@ -85,4 +87,4 @@ try:
     refreshed_retention()
     print('PASS: publication clock starts after lock; purge preserves concurrently refreshed evidence')
 finally:
-    (p.OUT/'clock-races.json').write_text(json.dumps(p.results,indent=2),encoding='utf-8')
+    p.evidence('clock-races.json')

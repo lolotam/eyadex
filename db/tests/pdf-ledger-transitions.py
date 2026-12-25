@@ -3,9 +3,12 @@ import concurrent.futures
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
+# No bytecode cache: a run refused for a missing target leaves nothing behind, not even a __pycache__.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('proof', Path(__file__).with_name('pdf-ledger-proof.py'))
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
@@ -125,4 +128,4 @@ if __name__ == '__main__':
         artifact_after_cleanup()
         print('PASS: terminal evidence, cancellation fencing, and artifact/cleanup serialization')
     finally:
-        (p.OUT/'transitions.json').write_text(__import__('json').dumps(p.results,indent=2),encoding='utf-8')
+        p.evidence('transitions.json')
