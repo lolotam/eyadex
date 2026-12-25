@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../../shared/errors.ts";
-import { writeFinanceAudit } from "../../../shared/finance-audit.ts";
+import { financeAuditExists, writeFinanceAudit } from "../../../shared/finance-audit.ts";
 import { DOWNLOAD_OBJECT_BUDGET_MS } from "../domain/invoice-pdf-download.ts";
 import {
   assertBothSlotsFree,
@@ -111,6 +111,54 @@ describe("DownloadInvoicePdf Round 6 commit and timer guards (2, 3, 4)", () => {
       .catch(() => undefined);
     await vi.advanceTimersByTimeAsync(DOWNLOAD_OBJECT_BUDGET_MS);
     await p;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("2c: id generator throwing in commit() -> ApiError unknown, zeroed buffer, no audit or reconcile, slot free, no timer", async () => {
+    vi.useFakeTimers();
+    const s = await setupR6({
+      ids: {
+        newId: () => {
+          throw new Error("synthetic_id_failure");
+        },
+      },
+    });
+    const caught = await s.download
+      .open(r6Actor, R6_INVOICE, new AbortController().signal)
+      .catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(ApiError);
+    expect((caught as ApiError).code).toBe("unknown");
+    expect(captured.buffers).toHaveLength(1);
+    expect(captured.buffers[0]!.every((b) => b === 0)).toBe(true);
+    expect(writeFinanceAudit).not.toHaveBeenCalled();
+    expect(financeAuditExists).not.toHaveBeenCalled();
+    assertBothSlotsFree(s.reads);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("2d: lost commit ack zeroes buffer before reconcile asks financeAuditExists (kills C4)", async () => {
+    vi.useFakeTimers();
+    let bufferZeroAtReconcile = false;
+    vi.mocked(financeAuditExists).mockImplementationOnce(async () => {
+      expect(captured.buffers).toHaveLength(1);
+      bufferZeroAtReconcile = captured.buffers[0]!.every((b) => b === 0);
+      expect(bufferZeroAtReconcile).toBe(true);
+      return true;
+    });
+    const s = await setupR6({
+      afterPass2Commit: () => {
+        throw new Error("connection_lost_on_commit");
+      },
+    });
+    const caught = await s.download
+      .open(r6Actor, R6_INVOICE, new AbortController().signal)
+      .catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(ApiError);
+    expect((caught as ApiError).code).toBe("unknown");
+    expect(writeFinanceAudit).toHaveBeenCalledTimes(1);
+    expect(financeAuditExists).toHaveBeenCalledTimes(1);
+    expect(bufferZeroAtReconcile).toBe(true);
+    assertBothSlotsFree(s.reads);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
