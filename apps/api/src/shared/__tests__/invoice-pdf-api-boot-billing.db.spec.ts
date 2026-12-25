@@ -92,14 +92,28 @@ describe("BillingModule invoice PDF provider resolution (Groups 5a–5c, 7d)", (
   });
 
   it("resolves standalone BillingModule.forRoot() without exports, facets, or FieldEncryptionModule (5c)", async () => {
-    const context = await NestFactory.createApplicationContext(BillingModule.forRoot(), {
-      logger: false,
-    });
+    const saved = new Map<string, string | undefined>();
+    for (const key of Object.keys(process.env)) {
+      if (/^MEDICAL_(KEY_VERSION|INDEX_KEY|MASTER_KEY_)/.test(key)) {
+        saved.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
     try {
-      expect(context.get(INVOICE_PDF_STATUS)).toBeInstanceOf(UnavailableInvoicePdfStatus);
-      expect(context.get(INVOICE_PDF_REQUEST)).toBeInstanceOf(UnavailableInvoicePdfRequest);
+      const context = await NestFactory.createApplicationContext(BillingModule.forRoot(), {
+        logger: false,
+      });
+      try {
+        expect(context.get(INVOICE_PDF_STATUS)).toBeInstanceOf(UnavailableInvoicePdfStatus);
+        expect(context.get(INVOICE_PDF_REQUEST)).toBeInstanceOf(UnavailableInvoicePdfRequest);
+      } finally {
+        await context.close();
+      }
     } finally {
-      await context.close();
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 

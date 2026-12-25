@@ -278,10 +278,12 @@ describe("invoice PDF boot lifecycle (Groups 7a probe, 7b, 7c)", () => {
       expect(lastTenantSettled).toBeLessThan(destroyIdx);
       expect(tenantAfterClose).toBe(0);
       expect(destroySpy).toHaveBeenCalledTimes(1);
-      expect(logs.lines.map((line) => line["msg"])).toEqual([
-        "api shutdown started",
-        "api shutdown completed",
-      ]);
+      const msgs = logs.lines.map((line) => line["msg"]);
+      // Aborted in-flight downloads log "request completed" before shutdown finishes; the two
+      // shutdown lines must still appear once each, in order, and last.
+      expect(msgs.slice(-2)).toEqual(["api shutdown started", "api shutdown completed"]);
+      expect(msgs.filter((msg) => msg === "api shutdown started")).toHaveLength(1);
+      expect(msgs.filter((msg) => msg === "api shutdown completed")).toHaveLength(1);
 
       await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
       await closeHarness(h);
