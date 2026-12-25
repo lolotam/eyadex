@@ -112,7 +112,7 @@ Run against the deployment that will serve the API. The first three need no clin
 3. **Bucket:** with the switch on and a bucket that is versioned, suspended, unreadable or absent, the API does not listen and writes one sanitized line that names `INVOICE_PDF_READ_S3_BUCKET`; the store sees one versioning read and nothing else.
 4. **Reader:** after the worker is ready, a request reaches `ready` and a download delivers the file, while the reader's refused calls of section 3.1 stay refused.
 
-A proof that fails stops the process with exit code 1 and one sanitized line (`api failed to start`). A stop signal that arrives while a proof is running is a shutdown, not a failed proof: the probe is cut, nothing listens, the shutdown lines are written and the process exits 0.
+A proof that fails stops the process with exit code 1 and one sanitized line (`api failed to start`); once the application is created, the two shutdown lines of its closing are written first. A stop signal that arrives while a proof is running is a shutdown, not a failed proof: the probe is cut, nothing listens, the shutdown lines are written and the process exits 0.
 
 ## 4. Stop grace (gate 7)
 
