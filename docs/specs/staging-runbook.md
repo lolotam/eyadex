@@ -256,6 +256,13 @@ Then, in a browser:
 
 Every value is new for staging. None is copied from, or derived from, a production value.
 
+Not in this table: the WhatsApp provider variables, because this runbook records no staging deployment
+of a provider. `.env.example` names them with their rules: `EVOLUTION_API_URL` and `EVOLUTION_API_KEY`
+(the API and the worker, with a dedicated Evolution container on the internal network),
+`EVOLUTION_WEBHOOK_URL` and `EVOLUTION_WEBHOOK_SECRET` (the API), and the four `META_*` names (the API,
+for Meta directly). Before the WhatsApp step of the launch checklist, choose the provider for staging,
+then add its secrets to this table.
+
 ## 11. Promotion, every time
 
 1. Pick a `main` SHA with green CI, or, for the pre-merge check, a PR merge candidate with green CI
