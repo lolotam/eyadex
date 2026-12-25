@@ -8,7 +8,14 @@ import { PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
 export async function pdfLogoFile(bytes: Buffer) {
   const type = logoType(bytes);
   if (!type || bytes.length > LOGO_MAX_BYTES) throw new PdfProcessError("pdf_render_failed");
-  const root = await mkdtemp(join(tmpdir(), "eyadex-pdf-logo-"));
+  let root: string;
+  try {
+    root = await mkdtemp(join(tmpdir(), "eyadex-pdf-logo-"));
+  } catch {
+    // A missing, unwritable or full TMPDIR fails before any directory exists, so there is nothing
+    // to discard; left raw, the errno would be classified as an unmapped failure.
+    throw new PdfProcessError("pdf_render_failed");
+  }
   const name = type === "image/png" ? "logo.png" : "logo.jpg";
   const path = join(root, name);
   try {
