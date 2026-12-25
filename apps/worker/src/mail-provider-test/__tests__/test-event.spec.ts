@@ -32,3 +32,55 @@ describe("pending mail provider test event compatibility", () => {
     expect(parseMailProviderTest(legacy, legacy.providerId)).toBeNull();
   });
 });
+
+describe("provider version integer compatibility", () => {
+  const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+  const ABOVE_SAFE = MAX_SAFE + 1;
+  const HUGE = 1e20;
+  const CLINIC = "00000000-0000-0000-0000-000000000001";
+
+  it("keeps a worker provider version that is not a safe integer", () => {
+    expect(
+      parseMailProviderTest(
+        {
+          clinicId: CLINIC,
+          providerId: CLINIC,
+          providerVersion: HUGE,
+          actorUserId: CLINIC,
+        },
+        CLINIC,
+      ),
+    ).toEqual({
+      clinicId: CLINIC,
+      providerId: CLINIC,
+      slot: "primary",
+      providerVersion: HUGE,
+      actorUserId: CLINIC,
+    });
+  });
+
+  it("rejects a fractional provider version and keeps a safe integer", () => {
+    expect(
+      parseMailProviderTest(
+        {
+          clinicId: CLINIC,
+          providerId: CLINIC,
+          providerVersion: 1.5,
+          actorUserId: CLINIC,
+        },
+        CLINIC,
+      ),
+    ).toBeNull();
+    expect(
+      parseMailProviderTest(
+        {
+          clinicId: CLINIC,
+          providerId: CLINIC,
+          providerVersion: ABOVE_SAFE,
+          actorUserId: CLINIC,
+        },
+        CLINIC,
+      )?.providerVersion,
+    ).toBe(ABOVE_SAFE);
+  });
+});
