@@ -45,8 +45,9 @@ tables `eyadex_app` may read (52), the owner of `patients`, of `audit_log` and o
 
 On (a) the readings that differ are all about access: `eyadex_app` could read 0 tables against 52
 on the source, and all 29 `SECURITY DEFINER` functions belonged to `eyadex_owner` instead of their
-`NOLOGIN` roles. On (b) only the database line differed. Read again on each of the three restored
-databases, `TEMPORARY` was back for all four runtime roles and for `PUBLIC` (section 6, gap 3).
+`NOLOGIN` roles. On (b) only the database line differed. Read again on restore (a), restore (b)
+and the migrated copy cloned from (b), `TEMPORARY` was back for all four runtime roles and for
+`PUBLIC` (section 6, gap 3).
 
 ## 4. Migration rehearsal (lock plan section 6)
 
@@ -73,11 +74,11 @@ Blocked runs (lock plan section 6 step 4): a reader (`BEGIN; SELECT … FROM pat
 (`BEGIN; UPDATE patients …`), each holding `patients` for 40 s, both read holding it when the run
 started and alive after the run ended.
 
-| Budgets                                                                        | The run ended on                               | Its file call | The queued reader waited | `--status` after      | Second run, holders ended            |
-| ------------------------------------------------------------------------------ | ---------------------------------------------- | ------------- | ------------------------ | --------------------- | ------------------------------------ |
-| `statement_timeout` 1.2 s, the formula of section 5 (10 × 0.115 s, rounded up) | `canceling statement due to statement timeout` | 1.23 s        | 1,194 ms                 | 71 applied, 2 pending | Exit 0: 0.067 s, 0.033 s; 73 applied |
-| `statement_timeout` 300 s, the cap (first source)                              | `canceling statement due to lock timeout`      | 5.02 s        | 4,999 ms                 | 71 applied, 2 pending | Exit 0: 0.058 s, 0.024 s; 73 applied |
-| `statement_timeout` 0.7 s, the formula (first source)                          | `canceling statement due to statement timeout` | 0.72 s        | 682 ms                   | 71 applied, 2 pending | Exit 0: 0.065 s, 0.027 s; 73 applied |
+| Budgets                                                                                  | The run ended on                               | Its file call | The queued reader waited | `--status` after      | Second run, holders ended            |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------- | ------------------------ | --------------------- | ------------------------------------ |
+| `statement_timeout` 1.2 s, the formula of lock plan section 5 (10 × 0.115 s, rounded up) | `canceling statement due to statement timeout` | 1.23 s        | 1,194 ms                 | 71 applied, 2 pending | Exit 0: 0.067 s, 0.033 s; 73 applied |
+| `statement_timeout` 300 s, the cap (first source)                                        | `canceling statement due to lock timeout`      | 5.02 s        | 4,999 ms                 | 71 applied, 2 pending | Exit 0: 0.058 s, 0.024 s; 73 applied |
+| `statement_timeout` 0.7 s, the formula (first source)                                    | `canceling statement due to statement timeout` | 0.72 s        | 682 ms                   | 71 applied, 2 pending | Exit 0: 0.065 s, 0.027 s; 73 applied |
 
 In each one the server log shows the run waiting for `AccessExclusiveLock` on `patients`, and no
 file call for `0078`. Lock plan section 9 step 5 (`--status`, then `--dry-run`) was repeated before
@@ -153,8 +154,9 @@ For the real rehearsal, four things its steps do not say:
 - The holders stay open past the runner's own checks: 4 to 8 s passed here before the first
   statement of `0077`.
 - Before each clean measurement drop the migrated copy and the two PDF roles, so that every run
-  takes the path production takes. Here only the first run of each set created the roles; the
-  later ones found them, and their times do not stand out.
+  takes the path production takes. In the first two sets only the first run created the roles and
+  the later ones found them; four later runs dropped both before each apply (section 4), and
+  neither path's times stand out.
 
 The restore with owners ran here as `eyadex_owner`, which the roles file makes a superuser. If
 production's owner is not one, `pg_restore` has to run as the isolated cluster's superuser: a
