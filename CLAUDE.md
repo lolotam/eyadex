@@ -44,6 +44,7 @@
 >   it merges; the mock adapter stays (owner decision, EY-1.3 item 5). Steps are in the loop skill.
 > - **V1.9 (2026-11-19)** — §2.2 adds the delivery tiers (Light/Medium/Heavy, owner rule PP-195).
 > - **V1.10 (2026-12-08)** — §4: plan files (`docs/superpowers/plans/**`, `.lovable/plan/**`) are exempt from the 300-line cap (owner decision).
+> - **V1.11 (2026-12-25)** — §1 and §3 list `packages/invoice-pdf`, which existed since the model extraction (#194).
 
 ## 0.1 Talking to the owner (binding, owner rule 2026-10-13)
 
@@ -75,10 +76,10 @@ developer + AI agents.
 
 ## 1. Phases — know which one you are in
 
-| Phase       | Where                                    | What exists                                                                                                                                                                                                                                              |
-| ----------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (done)    | `apps/web`                               | the TanStack Start frontend against an in-memory mock adapter, Zod contracts in `packages/contracts`, the SQL baseline in `db/sql`                                                                                                                       |
-| **B (now)** | pnpm monorepo from the PosPay foundation | `apps/web` (Lovable's part, reviewed by agents), `apps/api` + `apps/worker` (NestJS on Fastify), `packages/*` (`auth`, `config`, `contracts`, `db`, `ids`, `observability`, `secrets`), `db/sql` + `db/migrate.sh` (PostgreSQL 18, forced RLS; ADR-0024) |
+| Phase       | Where                                    | What exists                                                                                                                                                                                                                                                             |
+| ----------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A (done)    | `apps/web`                               | the TanStack Start frontend against an in-memory mock adapter, Zod contracts in `packages/contracts`, the SQL baseline in `db/sql`                                                                                                                                      |
+| **B (now)** | pnpm monorepo from the PosPay foundation | `apps/web` (Lovable's part, reviewed by agents), `apps/api` + `apps/worker` (NestJS on Fastify), `packages/*` (`auth`, `config`, `contracts`, `db`, `ids`, `invoice-pdf`, `observability`, `secrets`), `db/sql` + `db/migrate.sh` (PostgreSQL 18, forced RLS; ADR-0024) |
 
 The web picks its data source at build time with `VITE_API_MODE`: the in-memory mock (the
 default; Lovable's preview and the tests) or the HTTP adapter against `apps/api`. Web hard limits,
@@ -136,6 +137,7 @@ packages/observability/ pino options + the redaction list + the request context 
 packages/db/        the only path to PostgreSQL: withTenant/withNewTenant/withNoTenant (@eyadex/db)
 packages/auth/       Better Auth config + two-factor: the ONLY place sessions and passwords are handled (@eyadex/auth)
 packages/secrets/    the outbox seal, the field cipher and the civil ID blind index, ADR-0028 (@eyadex/secrets)
+packages/invoice-pdf/ the pure invoice PDF model and its explicit runtime subpath, ADR-0037 (@eyadex/invoice-pdf)
 db/sql/              SQL baseline applied to production; the only way to change a database (ADR-0024)
 docs/                PRD, ADRs, specs, the owner-decisions log
 docker/              compose init scripts (postgres roles)
