@@ -119,11 +119,11 @@ export class BillingModule {
    * @param blobStore مخزن بديل (الاختبارات بس)
    * @param invoicePdf راسم بديل (الاختبارات بس)؛ غير كده `UnavailableInvoicePdf` لحد plan Task 8g
    * @param modelPdf راسم النموذج للاختبارات؛ لا يفعّل الرسم في إعداد التشغيل الافتراضي
-   * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF (الاختبارات بس)؛ غايبه = المسار
-   *   عاطل وبيرد 503 بعلامة `pdf_unavailable`
+   * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF، من `composeInvoicePdfs` في
+   *   التشغيل؛ غايبه = المسار عاطل وبيرد 503 بعلامة `pdf_unavailable`
    * @param invoicePdfRequest مراجعة الراسم الموثوقة لمسار طلب الـ PDF؛ غايبه = المسار عاطل وبيرد 503
    *   بعلامة `pdf_unavailable`
-   * @param invoicePdfDownload بيئة التسليم الخاص (الاختبارات بس)؛ غايبه = التنزيل بيفضل على الرسم القديم
+   * @param invoicePdfDownload بيئة التسليم الخاص، من `composeInvoicePdfs` في التشغيل؛ غايبه = الرسم القديم
    * @param logger لوج التطبيق الآمن لتنبيه تنظيف القارئ الثابت؛ لازم مع التسليم ومش مستخدم غير معاه
    * @returns الموديول
    */

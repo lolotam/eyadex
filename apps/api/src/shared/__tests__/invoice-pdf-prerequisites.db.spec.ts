@@ -1,88 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createDatabase, type Database, type Tx } from "@eyadex/db";
 import { ConfigurationError } from "@eyadex/observability";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { verifyInvoicePdfApiDatabase } from "../invoice-pdf-prerequisites.ts";
+import { createMigratedDb, dropDb, needEnv, urlForDb } from "./disposable-baseline-fixtures.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repoDir = resolve(here, "../../../../..");
-const sqlDir = join(repoDir, "db", "sql");
-const migrateScript = join(repoDir, "db", "migrate.sh");
 const ids = { newId: randomUUID };
 const suffix = randomUUID().slice(0, 8);
 
 const DB_0078 = `eyadex_d_api_0078_${suffix}`;
 const DB_0077 = `eyadex_d_api_0077_${suffix}`;
 const DB_0076 = `eyadex_d_api_0076_${suffix}`;
-
-function needEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
-}
-
-function urlForDb(baseUrl: string, dbName: string): string {
-  const parsed = new URL(baseUrl);
-  parsed.pathname = `/${encodeURIComponent(dbName)}`;
-  return parsed.toString();
-}
-
-function pgEnvFor(dbUrl: string): NodeJS.ProcessEnv {
-  const parsed = new URL(dbUrl);
-  return {
-    ...process.env,
-    PGCLIENTENCODING: "UTF8",
-    PGHOST: parsed.hostname,
-    PGPORT: parsed.port || "5432",
-    PGUSER: decodeURIComponent(parsed.username),
-    PGPASSWORD: decodeURIComponent(parsed.password),
-    PGDATABASE: decodeURIComponent(parsed.pathname.replace(/^\/+/, "")),
-  };
-}
-
-function ownerMaintenance(query: string): void {
-  const maintenanceUrl = urlForDb(needEnv("EYADEX_TEST_OWNER_URL"), "postgres");
-  execFileSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-f", "-"], {
-    input: query,
-    env: pgEnvFor(maintenanceUrl),
-    encoding: "utf8",
-  });
-}
-
-function createMigratedDb(dbName: string, maxPrefix: string): void {
-  ownerMaintenance(`CREATE DATABASE "${dbName}";`);
-  const dir = mkdtempSync(join(tmpdir(), `eyadex-d-api-sql-${maxPrefix}-`));
-  try {
-    for (const name of readdirSync(sqlDir).sort()) {
-      if (/^\d{4}_.+\.sql$/.test(name) && name.slice(0, 4) <= maxPrefix) {
-        symlinkSync(join(sqlDir, name), join(dir, name));
-      }
-    }
-    const dbUrl = urlForDb(needEnv("EYADEX_TEST_OWNER_URL"), dbName);
-    execFileSync("sh", [migrateScript], {
-      cwd: repoDir,
-      env: { ...pgEnvFor(dbUrl), MIGRATE_SQL_DIR: dir },
-      encoding: "utf8",
-      stdio: "pipe",
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-function dropDb(dbName: string): void {
-  ownerMaintenance(
-    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity` +
-      ` WHERE datname = '${dbName}' AND pid <> pg_backend_pid();` +
-      ` DROP DATABASE IF EXISTS "${dbName}";`,
-  );
-}
 
 function openDb(urlEnv: string, role: "eyadex_app" | "eyadex_platform", dbName: string): Database {
   return createDatabase({
