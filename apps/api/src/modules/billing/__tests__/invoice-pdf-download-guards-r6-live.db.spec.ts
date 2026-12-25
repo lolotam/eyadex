@@ -250,9 +250,11 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
       blockingTx = blocker.begin(async (tx) => {
         const [p] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
         await tx`SELECT id FROM invoice_pdf_jobs WHERE clinic_id = ${C.clinicId} AND id = ${c.jobId} FOR UPDATE`;
-        await expireJobBundle(tx, c);
+        // The lock is reported before the expiry is written, as in the cases above: a failure of the
+        // helper then rejects this transaction and fails the case at once, instead of a wait that never ends.
         locked.resolve(p!.pid);
         await release.promise;
+        await expireJobBundle(tx, c);
       });
       const blockerPid = await locked.promise;
       const pending = downloadGet(h, downloadUrl(invoice.id), { cookie: viewer.cookie });

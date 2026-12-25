@@ -125,7 +125,8 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
       await waitFor(entered.promise, "objects.get before SIGTERM");
       const closing = closeWith(h.app, "SIGTERM");
       await waitFor(rereadEntered.promise, "reread entered during drain");
-      // Let microtasks and the next check-phase callback run so a non-waiting drain() closes the DB.
+      // One turn of the event loop before the database may close. What fails a drain() that does not wait
+      // is the order assertion below: the reread is held until the closing has had time to pass it.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(events).not.toContain("db_close");
       rereadRelease.resolve();
