@@ -53,4 +53,9 @@ export interface AppDependencies extends WhatsappDependencies {
   readonly invoicePdfModel?: InvoicePdfModelRenderer;
   /** Test-only receipt renderer; the default remains unavailable. */
   readonly receiptPdf?: ReceiptPdfRenderer;
+  /**
+   * Test-only: enables the status route of this app instance with this trusted renderer revision.
+   * Production never sets it before pull request D.
+   */
+  readonly invoicePdfStatus?: { readonly rendererRevision: string } | undefined;
 }

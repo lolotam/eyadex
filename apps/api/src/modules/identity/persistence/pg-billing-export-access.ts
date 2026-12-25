@@ -10,6 +10,7 @@ export class PgBillingExportAccess {
       roleActive: boolean;
       clinicStatus: string;
       expiresAt: string;
+      subscriptionActive: boolean;
       financeEnabled: boolean;
       permissions: string[];
       allBranches: boolean;
@@ -17,6 +18,7 @@ export class PgBillingExportAccess {
     }>(sql`SELECT m.user_id AS "userId", m.id AS "membershipId", m.status = 'active' AS active,
       r.is_active AS "roleActive", c.status AS "clinicStatus",
       to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expiresAt",
+      c.expires_at > clock_timestamp() AS "subscriptionActive",
       COALESCE((SELECT enabled FROM clinic_features WHERE clinic_id = m.clinic_id AND module = 'finance'), false) AS "financeEnabled",
       COALESCE((SELECT jsonb_agg(p.key ORDER BY p.key) FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
         WHERE rp.clinic_id = m.clinic_id AND rp.role_id = m.role_id), '[]'::jsonb) AS permissions,

@@ -10,7 +10,7 @@ import { DATABASE } from "../../shared/database.provider.ts";
 import { PgBillingAppointments, PgBillingReportServices } from "../appointments/index.ts";
 import { PgBillingVisits } from "../medical/index.ts";
 import { PgInvoiceNotifications } from "../notifications/index.ts";
-import { PgBillingPatients } from "../patients/index.ts";
+import { PgBillingPatients, PgPdfPatientRevision } from "../patients/index.ts";
 // The public link's guards need the area hosts and the rate limiter (the invitations pattern).
 import {
   AuthModule,
@@ -24,10 +24,12 @@ import {
   CLOCK,
   PgFilingBranches,
   PgBillingPdfHeader,
+  PgPdfHeaderRevisions,
   TenancyModule,
   type Clock,
 } from "../tenancy/index.ts";
 import { InvoicePdfController } from "./http/invoice-pdf.controller.ts";
+import { InvoicePdfStatusController } from "./http/invoice-pdf-status.controller.ts";
 import { ReceiptPdfController } from "./http/receipt-pdf.controller.ts";
 import type { ReceiptPdfRenderer } from "./ports/receipt-pdf.ts";
 import { receiptPdfProvider } from "./receipt-pdf-provider.ts";
@@ -50,6 +52,7 @@ import type { BillingInvoiceNotifier } from "./ports/billing-notifier.ts";
 import type { BillingPatientReader } from "./ports/billing-patients.ts";
 import type { InvoicePdfRenderer } from "./ports/invoice-pdf.ts";
 import type { InvoicePdfModelRenderer } from "./ports/invoice-pdf-model.ts";
+import type { PdfHeaderRevisions, PdfPatientRevision } from "./ports/pdf-display-revisions.ts";
 import type { BillingAppointmentReader, BillingVisitReader } from "./ports/billing-sources.ts";
 import {
   CASH_CLOSING_READS,
@@ -58,7 +61,6 @@ import {
   INVOICE_CHANGES,
   INVOICE_DRAFTS,
   INVOICE_ISSUES,
-  INVOICE_PDFS,
   INVOICE_PAYMENTS,
   INVOICE_READS,
   INVOICE_REFUNDS,
@@ -67,7 +69,6 @@ import {
   FINANCE_REPORTS,
   PAYMENT_READS,
   PRICE_CHANGES,
-  PUBLIC_INVOICE_LINKS,
   REFUND_READS,
 } from "./ports/tokens.ts";
 import { CashClosingReads } from "./use-cases/cash-closings/cash-closing-reads.ts";
@@ -78,18 +79,15 @@ import { ClinicFinanceSettings } from "./use-cases/settings/settings.ts";
 import { InvoiceChanges } from "./use-cases/changes/changes.ts";
 import { InvoiceDrafts } from "./use-cases/draft/draft.ts";
 import { InvoiceIssues } from "./use-cases/issue/issue.ts";
-import { InvoicePdfs } from "./use-cases/invoice-pdf/invoice-pdf.ts";
 import { InvoiceSends } from "./use-cases/invoice-send/invoice-send.ts";
 import { InvoiceReads } from "./use-cases/reads/reads.ts";
 import { PriceChanges } from "./use-cases/prices/prices.ts";
-import { PublicInvoiceLinks } from "./use-cases/public-link/public-link.ts";
 import { InvoicePayments } from "./use-cases/payments/payments.ts";
 import { CreditApplications } from "./use-cases/payments/credit-applications.ts";
 import { PaymentReads } from "./use-cases/payment-reads/payment-reads.ts";
-import { UnavailableInvoicePdf } from "./rendering/unavailable-invoice-pdf.ts";
-import { InvoicePdfDocument } from "./rendering/invoice-pdf-document.ts";
 import { ReportExportsController } from "./http/report-exports.controller.ts";
 import { reportExportProviders, type ReportExportRuntime } from "./report-export-providers.ts";
+import { invoicePdfProviders } from "./invoice-pdf-providers.ts";
 
 // Typed against the module's own ports, so no adapter can drift from what the module needs.
 const sources = {
@@ -101,7 +99,8 @@ const branches: BillingBranchReader = new PgFilingBranches();
 const members: BillingLineDoctorLocks = new PgBillingLineDoctors();
 const reportStaff: BillingReportStaff = new PgProviderDirectory();
 const reportServices: BillingReportServices = new PgBillingReportServices();
-const PDF_RENDERER = Symbol("billing.InvoicePdfRenderer");
+const patientRevision: PdfPatientRevision = new PgPdfPatientRevision();
+const headerRevisions: PdfHeaderRevisions = new PgPdfHeaderRevisions();
 
 /**
  * موديول المالية (finance F1 و F2): أسعار الخدمات، والفواتير، ومدفوعاتها ورصيد المراجع. كل الشغل على
@@ -117,6 +116,8 @@ export class BillingModule {
    * @param blobStore مخزن بديل (الاختبارات بس)
    * @param invoicePdf راسم بديل (الاختبارات بس)؛ غير كده `UnavailableInvoicePdf` لحد plan Task 8g
    * @param modelPdf راسم النموذج للاختبارات؛ لا يفعّل الرسم في إعداد التشغيل الافتراضي
+   * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF (الاختبارات بس)؛ غايبه = المسار
+   *   عاطل وبيرد 503 بعلامة `pdf_unavailable`
    * @returns الموديول
    */
   static forRoot(
@@ -125,6 +126,7 @@ export class BillingModule {
     exports?: ReportExportRuntime,
     modelPdf?: InvoicePdfModelRenderer,
     receiptPdf?: ReceiptPdfRenderer,
+    invoicePdfStatus?: { readonly rendererRevision: string },
   ): DynamicModule {
     // One renderer for the invoice page and the patient's link (spec §3.3, §8 rule 16).
     const blobs = blobStore ?? blobStoreFromEnv(process.env);
@@ -136,6 +138,7 @@ export class BillingModule {
         InvoicesController,
         InvoiceSendController,
         InvoicePdfController,
+        InvoicePdfStatusController,
         ReceiptPdfController,
         PublicInvoiceController,
         SettingsController,
@@ -148,21 +151,17 @@ export class BillingModule {
       ],
       providers: [
         receiptPdfProvider(patients, new PgBillingExportAccess(), receiptPdf),
-        {
-          provide: PDF_RENDERER,
-          inject: [DATABASE],
-          useFactory: (db: Database) =>
-            invoicePdf ??
-            (modelPdf
-              ? new InvoicePdfDocument({
-                  db,
-                  patients,
-                  blobs,
-                  header: new PgBillingPdfHeader(),
-                  renderer: modelPdf,
-                })
-              : new UnavailableInvoicePdf()),
-        },
+        ...invoicePdfProviders(
+          {
+            blobs,
+            patients,
+            access: new PgBillingExportAccess(),
+            header: new PgBillingPdfHeader(),
+            patientRevision,
+            headerRevisions,
+          },
+          { invoicePdf, modelPdf, status: invoicePdfStatus },
+        ),
         ...(exports === undefined
           ? []
           : reportExportProviders(exports, new PgBillingExportAccess(), branches, patients)),
@@ -224,30 +223,6 @@ export class BillingModule {
             });
             return new InvoiceSends({ db, patients, notifier });
           },
-        },
-        {
-          provide: INVOICE_PDFS,
-          inject: [DATABASE, CLOCK, PDF_RENDERER],
-          useFactory: (db: Database, clock: Clock, pdf: InvoicePdfRenderer) =>
-            new InvoicePdfs({
-              db,
-              clock,
-              ids: systemUuidV7(),
-              patients,
-              pdf,
-              access: new PgBillingExportAccess(),
-            }),
-        },
-        {
-          provide: PUBLIC_INVOICE_LINKS,
-          inject: [DATABASE, CLOCK, PDF_RENDERER],
-          useFactory: (db: Database, clock: Clock, pdf: InvoicePdfRenderer) =>
-            new PublicInvoiceLinks({
-              db,
-              clock,
-              ids: systemUuidV7(),
-              pdf,
-            }),
         },
         {
           provide: INVOICE_CHANGES,
