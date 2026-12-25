@@ -119,6 +119,8 @@ export class BillingModule {
    * @param modelPdf راسم النموذج للاختبارات؛ لا يفعّل الرسم في إعداد التشغيل الافتراضي
    * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF (الاختبارات بس)؛ غايبه = المسار
    *   عاطل وبيرد 503 بعلامة `pdf_unavailable`
+   * @param invoicePdfRequest مراجعة الراسم الموثوقة لمسار طلب الـ PDF؛ غايبه = المسار عاطل وبيرد 503
+   *   بعلامة `pdf_unavailable`
    * @returns الموديول
    */
   static forRoot(
