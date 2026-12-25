@@ -22,6 +22,8 @@ import {
 import { readGeneration, redisDbUrl } from "./invoice-pdf-status-fixtures.ts";
 
 // Guard 1 (DB): DownloadInvoicePdf.onModuleDestroy drains in-flight read before database closes.
+// `invoice-pdf-download-reads.spec.ts` (line 74) already kills the `drain()` mutant at unit level;
+// this DB spec pins the real Nest shutdown wiring (onModuleDestroy -> drain -> reread -> db.close).
 const REDIS_URL = redisDbUrl(11);
 const RENDERER = "c2-r6-db-v1";
 let redis: Redis;
@@ -50,6 +52,8 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
     let rereadsActiveAfterDrain = 0;
     const entered = createDeferred<void>();
     const gate = createDeferred<void>();
+    const rereadEntered = createDeferred<void>();
+    const rereadRelease = createDeferred<void>();
     const store = createDownloadObjects(async (_key, signal) => {
       signal.addEventListener("abort", () => {
         abortedSeen = true;
@@ -96,8 +100,10 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
           rereadsOpenedAfterDrain += 1;
           rereadsActiveAfterDrain += 1;
           events.push("reread_started");
+          rereadEntered.resolve();
         }
         try {
+          if (afterAbort) await rereadRelease.promise;
           return await origWithTenant(clinicId, fn);
         } finally {
           if (afterAbort) {
@@ -117,7 +123,13 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
         () => events.push("request_done"),
       );
       await waitFor(entered.promise, "objects.get before SIGTERM");
-      await waitFor(closeWith(h.app, "SIGTERM"), "SIGTERM shutdown");
+      const closing = closeWith(h.app, "SIGTERM");
+      await waitFor(rereadEntered.promise, "reread entered during drain");
+      // Let microtasks and the next check-phase callback run so a non-waiting drain() closes the DB.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).not.toContain("db_close");
+      rereadRelease.resolve();
+      await waitFor(closing, "SIGTERM shutdown");
       closed = true;
       await waitFor(pending, "in-flight request completion");
       expect(events.indexOf("aborted")).toBeGreaterThanOrEqual(0);
@@ -128,6 +140,7 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
       expect(rereadsActiveAfterDrain).toBe(0);
     } finally {
       gate.resolve();
+      rereadRelease.resolve();
       if (!closed) await closeWith(h.app, "SIGTERM").catch(() => undefined);
       await h.owner.end({ timeout: 2 });
     }

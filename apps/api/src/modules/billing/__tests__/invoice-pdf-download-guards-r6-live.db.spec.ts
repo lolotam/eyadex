@@ -1,4 +1,5 @@
 import type { Database } from "@eyadex/db";
+import type { TransactionSql } from "postgres";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -7,7 +8,6 @@ import { closeHarness, type Harness } from "../../identity/auth/__tests__/auth-h
 import { customRole, memberOn } from "../../identity/__tests__/user-fixtures.ts";
 import { AUTHORIZATION_INVALIDATOR, type AuthorizationInvalidator } from "../../identity/index.ts";
 import { patientIn } from "../../medical/__tests__/medical-fixtures.ts";
-import { judgePdfBundle } from "../domain/invoice-pdf-download.ts";
 import { pdfBundleStillLive } from "../persistence/pg-invoice-pdf-bundle.ts";
 import { PgInvoicePdfState } from "../persistence/pg-invoice-pdf-state.ts";
 import type { PdfCandidate } from "../ports/invoice-pdf-state.ts";
@@ -34,6 +34,7 @@ import {
 } from "./invoice-pdf-download-fixtures.ts";
 import {
   bumpInvoiceVersion,
+  expireJobBundle,
   setArtifactState,
   setInvoiceNumber,
   supersedeJob,
@@ -159,7 +160,7 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
     [
       "412 version_conflict",
       "invoices",
-      async (tx: { unsafe: (s: string, p?: unknown[]) => Promise<unknown> }, _c: PdfCandidate) => {
+      async (tx: TransactionSql, _c: PdfCandidate) => {
         await tx.unsafe(
           "UPDATE invoices SET version = version + 1 WHERE clinic_id = $1 AND id = $2",
           [C.clinicId, invoice.id],
@@ -172,18 +173,15 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
     [
       "409 pdf_request_required",
       "invoice_pdf_jobs",
-      async (tx: { unsafe: (s: string, p?: unknown[]) => Promise<unknown> }, c: PdfCandidate) => {
-        await tx.unsafe(
-          "UPDATE invoice_pdf_jobs SET status = 'expired', ready_until = NULL WHERE clinic_id = $1 AND id = $2",
-          [C.clinicId, c.jobId],
-        );
+      async (tx: TransactionSql, c: PdfCandidate) => {
+        await expireJobBundle(tx, c);
       },
       async (): Promise<void> => undefined,
     ],
     [
       "503 pdf_render_failed",
       "invoices",
-      async (tx: { unsafe: (s: string, p?: unknown[]) => Promise<unknown> }, _c: PdfCandidate) => {
+      async (tx: TransactionSql, _c: PdfCandidate) => {
         await tx.unsafe("UPDATE invoices SET number = $3 WHERE clinic_id = $1 AND id = $2", [
           C.clinicId,
           invoice.id,
@@ -217,10 +215,7 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
           }
           locked.resolve(p!.pid);
           await release.promise;
-          await mutateOnBlocker(
-            tx as unknown as { unsafe: (s: string, p?: unknown[]) => Promise<unknown> },
-            c,
-          );
+          await mutateOnBlocker(tx, c);
         });
         const blockerPid = await locked.promise;
         const pending = downloadGet(h, downloadUrl(invoice.id), { cookie: viewer.cookie });
@@ -240,14 +235,44 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
     },
   );
 
-  it("8 (DB): ending the job like the ledger does yields 409 pdf_request_required under the lock", async () => {
+  it("8 (DB): active viewer gets 409 pdf_request_required when job expires during pass 2 lock wait", async () => {
     const c = await seedCandidate();
-    await h.owner`UPDATE invoice_pdf_jobs SET status = 'expired', ready_until = NULL
-      WHERE clinic_id = ${C.clinicId} AND id = ${c.jobId}`;
-    const verdict = await db.withTenant(C.clinicId, async (tx) => {
-      const again = await new PgInvoicePdfState().readBundle(tx, c);
-      return judgePdfBundle(c, { ...c, bundle: again.bundle }, again.facts, again.bundle);
-    });
-    expect(verdict).toBe("pdf_request_required");
+    const roleId = await customRole(h, C.clinicId, ["view:invoices:clinic"]);
+    const viewer = await memberOn(h, C.admin, roleId, { allBranches: true });
+    await invalidate.clinicChanged(C.clinicId);
+    const blocker = openAsyncOwner();
+    const probe = openAsyncOwner();
+    const release = createDeferred<void>();
+    const locked = createDeferred<number>();
+    const since = new Date();
+    let blockingTx: Promise<void> | undefined;
+    try {
+      blockingTx = blocker.begin(async (tx) => {
+        const [p] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        await tx`SELECT id FROM invoice_pdf_jobs WHERE clinic_id = ${C.clinicId} AND id = ${c.jobId} FOR UPDATE`;
+        await expireJobBundle(tx, c);
+        locked.resolve(p!.pid);
+        await release.promise;
+      });
+      const blockerPid = await locked.promise;
+      const pending = downloadGet(h, downloadUrl(invoice.id), { cookie: viewer.cookie });
+      await waitForBlockedByPid(probe, blockerPid, 5_000);
+      release.resolve();
+      await blockingTx;
+      expectRefusalNoDocument(await pending, 409, "pdf_request_required");
+      // Pass 1 ran under MVCC while the expiry was uncommitted, so the object was fetched once before pass 2 blocked.
+      expect(store.calls).toHaveLength(1);
+      expect(await pdfOpenAuditsSince(h, C.clinicId, since)).toEqual([]);
+    } finally {
+      release.resolve();
+      await blockingTx?.catch(() => undefined);
+      await blocker.end({ timeout: 2 });
+      await probe.end({ timeout: 2 });
+    }
+    // Positive control / slot freed: a fresh ready bundle downloads with 200 on the same app.
+    await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
+    await seedCandidate();
+    const ok = await downloadGet(h, downloadUrl(invoice.id), { cookie: viewer.cookie });
+    expect(ok.statusCode).toBe(200);
   });
 });

@@ -135,4 +135,30 @@ describe("DownloadInvoicePdf Round 6 commit and timer guards (2, 3, 4)", () => {
     assertBothSlotsFree(s.reads);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("2d: lost commit ack zeroes buffer before reconcile asks financeAuditExists (kills C4)", async () => {
+    vi.useFakeTimers();
+    let bufferZeroAtReconcile = false;
+    vi.mocked(financeAuditExists).mockImplementationOnce(async () => {
+      expect(captured.buffers).toHaveLength(1);
+      bufferZeroAtReconcile = captured.buffers[0]!.every((b) => b === 0);
+      expect(bufferZeroAtReconcile).toBe(true);
+      return true;
+    });
+    const s = await setupR6({
+      afterPass2Commit: () => {
+        throw new Error("connection_lost_on_commit");
+      },
+    });
+    const caught = await s.download
+      .open(r6Actor, R6_INVOICE, new AbortController().signal)
+      .catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(ApiError);
+    expect((caught as ApiError).code).toBe("unknown");
+    expect(writeFinanceAudit).toHaveBeenCalledTimes(1);
+    expect(financeAuditExists).toHaveBeenCalledTimes(1);
+    expect(bufferZeroAtReconcile).toBe(true);
+    assertBothSlotsFree(s.reads);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
