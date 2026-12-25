@@ -74,6 +74,7 @@ jobs:
           done
       - name: Apply the SQL baseline (db/migrate.sh)
         run: sh db/migrate.sh
+      - run: bash db/tests/pdf-ledger-ci-kit.sh
       - name: PDF ledger isolation and admission proof
         env:
           PDF_PROOF_CONTAINER: ${{ job.services.postgres.id }}
