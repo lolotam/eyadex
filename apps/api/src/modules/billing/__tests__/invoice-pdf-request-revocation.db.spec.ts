@@ -63,11 +63,11 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await releaseLiveJobs(h.owner, otherC.clinicId);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (h && otherC) await releaseLiveJobs(h.owner, otherC.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 async function runWhileLocked(
@@ -81,6 +81,7 @@ async function runWhileLocked(
   const heldPromise = new Promise<void>((r) => (lockHeld = r));
   const releasePromise = new Promise<void>((r) => (releaseLock = r));
   let blockerPid = 0;
+  let pending: Promise<Awaited<ReturnType<typeof requestPost>>> | undefined;
 
   const lockTx = blocker.begin(async (tx) => {
     const [pidRow] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -93,7 +94,7 @@ async function runWhileLocked(
   try {
     await heldPromise;
     const key = freshKey();
-    const pending = requestPost(h, requestUrl(invoiceD.id), {
+    pending = requestPost(h, requestUrl(invoiceD.id), {
       cookie: member.cookie,
       idempotencyKey: key,
     });
@@ -105,6 +106,7 @@ async function runWhileLocked(
     return { res, key };
   } finally {
     releaseLock();
+    await pending?.catch(() => undefined);
     await lockTx.catch(() => undefined);
     await blocker.end();
   }

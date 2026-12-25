@@ -79,11 +79,11 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await releaseLiveJobs(h.owner, C.clinicId);
-  await releaseLiveJobs(h.owner, otherC.clinicId);
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (h && C) await releaseLiveJobs(h.owner, C.clinicId);
+  if (h && otherC) await releaseLiveJobs(h.owner, otherC.clinicId);
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 const assertNoSideEffects = async (since: Date, userId: string, invoiceId: string) => {
@@ -146,17 +146,25 @@ describe("POST /v1/invoices/:id/pdf validation and responses (P8, P8a)", () => {
   it("rejects duplicate Idempotency-Key header fields in any case, joined or separate (P8a)", async () => {
     const since = new Date();
     const cookieLine: [string, string] = ["Cookie", C.admin.cookie];
-    const variants: [string, string][][] = [
+    const duplicateFields: [string, string][][] = [
       [cookieLine, ["Idempotency-Key", freshKey()], ["Idempotency-Key", freshKey()]],
       [cookieLine, ["Idempotency-Key", freshKey()], ["idempotency-key", freshKey()]],
       [cookieLine, ["IDEMPOTENCY-KEY", freshKey()], ["Idempotency-key", freshKey()]],
-      [cookieLine, ["Idempotency-Key", `${freshKey()} ${freshKey()}`]],
     ];
-    for (const headers of variants) {
+    for (const headers of duplicateFields) {
       const res = await rawHttpPost(port, requestUrl(invoiceD.id), headers, "{}");
       expect([res.statusCode, res.json()["code"]]).toEqual([400, "validation"]);
+      expect(res.json()["details"]).toBeUndefined();
       expectNoPdfHeaders(res.headers);
     }
+    const joined = await rawHttpPost(
+      port,
+      requestUrl(invoiceD.id),
+      [cookieLine, ["Idempotency-Key", `${freshKey()} ${freshKey()}`]],
+      "{}",
+    );
+    expect([joined.statusCode, joined.json()["code"]]).toEqual([400, "validation"]);
+    expectNoPdfHeaders(joined.headers);
     await assertNoSideEffects(since, C.admin.userId, invoiceD.id);
   });
 

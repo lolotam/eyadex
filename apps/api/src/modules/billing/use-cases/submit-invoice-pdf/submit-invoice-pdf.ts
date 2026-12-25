@@ -117,14 +117,19 @@ export class SubmitInvoicePdf implements InvoicePdfRequest {
         this.deps.clock.now(),
       );
       // The same key behind another invoice. The target was authorized first, so this is answered only
-      // for an invoice the caller may see.
-      if (claimed.kind === "conflict") throw new ApiError("idempotency_conflict");
+      // for an invoice the caller may see — still so after the claim's wait.
+      if (claimed.kind === "conflict") {
+        await this.access.recheck(tx, actor, target);
+        throw new ApiError("idempotency_conflict");
+      }
       if (claimed.kind === "replay")
-        return this.replay(tx, actor, invoiceId, target, claimed.response);
+        return this.replay(tx, actor, target, invoiceId, claimed.response);
       return this.admitNew(tx, actor, invoiceId, target, claim);
     });
   }
 
+  // Every refusal below follows a wait, so it is thrown only after the access is read once more: an
+  // access lost during that wait answers its own 401, 403 or 404 (contract B, amendment 2).
   // A new key: the admission decides between pending and the projection of work already current.
   private async admitNew(
     tx: Tx,
@@ -136,13 +141,16 @@ export class SubmitInvoicePdf implements InvoicePdfRequest {
     const { generation, admission } = await this.admission.admit(tx, target);
     // Raised inside the transaction on purpose: the rollback removes the key row and any tentative
     // supersession. No other failure is mapped to this code.
-    if (admission.status === "saturated") throw new ApiError("pdf_busy");
+    if (admission.status === "saturated") {
+      await this.access.recheck(tx, actor, target);
+      throw new ApiError("pdf_busy");
+    }
     // Existing work is projected from the ledger, not taken from the admission's word: a job that
     // ended between the admission check and this read answers its present state, never a second
     // admission.
     const status: InvoicePdfStatus =
       admission.status === "existing"
-        ? await this.project(tx, actor.clinicId, invoiceId, generation)
+        ? await this.project(tx, actor, target, invoiceId, generation)
         : { status: "pending" };
     // The key keeps the invoice id only, never a status: a replay answers the present one.
     await completeClinicIdempotencyKey(tx, claim, { invoiceId });
@@ -157,29 +165,37 @@ export class SubmitInvoicePdf implements InvoicePdfRequest {
   private async replay(
     tx: Tx,
     actor: BillingActor,
-    invoiceId: string,
     target: InvoicePdfTarget,
+    invoiceId: string,
     stored: unknown,
   ): Promise<InvoicePdfSubmission> {
-    if (!namesInvoice(stored, invoiceId)) throw new ApiError("idempotency_conflict");
+    if (!namesInvoice(stored, invoiceId)) {
+      await this.access.recheck(tx, actor, target);
+      throw new ApiError("idempotency_conflict");
+    }
     const generation = await this.admission.lockedGeneration(tx, target);
-    const status = await this.project(tx, actor.clinicId, invoiceId, generation);
+    const status = await this.project(tx, actor, target, invoiceId, generation);
     await this.access.recheck(tx, actor, target);
     return status;
   }
 
   // The present status of one generation: one statement, no lock (contract B §7). A ready job whose
-  // evidence is inconsistent is a refusal on a new key and on a replay alike.
+  // evidence is inconsistent is a refusal on a new key and on a replay alike, and the source locks
+  // precede it.
   private async project(
     tx: Tx,
-    clinicId: string,
+    actor: BillingActor,
+    target: InvoicePdfTarget,
     invoiceId: string,
     generation: PdfSourceGeneration,
   ): Promise<InvoicePdfStatus> {
     const outcome = invoicePdfStatus(
-      await this.deps.state.read(tx, { clinicId, invoiceId, ...generation }),
+      await this.deps.state.read(tx, { clinicId: actor.clinicId, invoiceId, ...generation }),
     );
-    if (outcome.status === "invalid_ready") throw new ApiError("pdf_render_failed");
+    if (outcome.status === "invalid_ready") {
+      await this.access.recheck(tx, actor, target);
+      throw new ApiError("pdf_render_failed");
+    }
     return outcome;
   }
 }

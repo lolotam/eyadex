@@ -66,9 +66,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await clearRequestRateKeys(redis);
-  await closeHarness(h);
-  await redis?.quit();
+  if (redis) await clearRequestRateKeys(redis);
+  if (h) await closeHarness(h);
+  if (redis) await redis.quit();
 });
 
 describe("POST /v1/invoices/:id/pdf off gate", () => {
@@ -194,6 +194,21 @@ describe("POST /v1/invoices/:id/pdf off gate", () => {
       expect([suspRes.statusCode, suspRes.json().code]).toEqual([403, "subscription_blocked"]);
     } finally {
       await h.owner`UPDATE clinics SET status = 'active' WHERE id = ${C.clinicId}`;
+      await invalidate.clinicChanged(C.clinicId);
+    }
+
+    const [exp] = await h.owner<{ expires_at: string }[]>`
+      SELECT expires_at::text FROM clinics WHERE id = ${C.clinicId}`;
+    await h.owner`UPDATE clinics SET expires_at = clock_timestamp() - interval '1 minute' WHERE id = ${C.clinicId}`;
+    await invalidate.clinicChanged(C.clinicId);
+    try {
+      const expRes = await requestPost(h, requestUrl(invoiceD.id), {
+        cookie: C.admin.cookie,
+        idempotencyKey: key,
+      });
+      expect([expRes.statusCode, expRes.json().code]).toEqual([403, "subscription_blocked"]);
+    } finally {
+      await h.owner`UPDATE clinics SET expires_at = ${exp!.expires_at}::timestamptz WHERE id = ${C.clinicId}`;
       await invalidate.clinicChanged(C.clinicId);
     }
 
