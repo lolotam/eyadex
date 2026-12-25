@@ -109,8 +109,9 @@ const displaced = (candidate: PdfCandidate, facts: PdfStateFacts): PdfBundleVerd
 };
 
 /**
- * بيحكم على قراءة تانية للجيل الأصلي (ADR-0044 §6، الخطوة 4): الحزمة لازم تكون هي هي بالظبط. حزمة
- * شغل تاني، حتى لو صالح، أو مفيش حزمة = `pdf_request_required`؛ ونفس الشغل بحزمة أو حقول مختلفة =
+ * بيحكم على قراءة تانية للجيل الأصلي (ADR-0044 §6، الخطوة 4): الحالة بتترشّد تاني هنا وماتتاخدش من
+ * القارئ على محمل الجل، والحزمة لازم تكون هي هي بالظبط. حزمة شغل تاني، حتى لو صالح، أو مفيش حزمة
+ * ولا شغل مش مثبت جاهزيته = `pdf_request_required`؛ ونفس الشغل بحزمة أو حقول مختلفة =
  * `pdf_render_failed`.
  *
  * @param candidate المرشّح الأصلي
@@ -125,7 +126,15 @@ export function judgePdfBundle(
   facts: PdfStateFacts,
   bundle: PdfBundle | null,
 ): PdfBundleVerdict {
-  if (bundle === null) return displaced(candidate, facts);
+  // Classified here, not trusted from the reader: a bundle that is not what the state domain itself
+  // calls the live ready job proves nothing, whatever else it says.
+  if (
+    bundle === null ||
+    invoicePdfStatus(facts).status !== "ready" ||
+    facts.live?.jobId !== bundle.jobId
+  ) {
+    return displaced(candidate, facts);
+  }
   if (bundle.jobId !== candidate.jobId) return "pdf_request_required";
   return matchesCandidate(candidate, locked) ? "match" : "pdf_render_failed";
 }
@@ -138,14 +147,15 @@ export interface PdfSecondLook {
   readonly bundle: PdfBundle | null;
 }
 
-/** جواب إعادة القراءة بعد فشل الكائن: تعارض الإصدار (412)، أو «اطلب نسخة» (409)، أو فشل الرسم (503). */
+/** جواب إعادة القراءة بعد فشل الكائن: مش موجود (404)، أو تعارض الإصدار (412)، أو «اطلب نسخة» (409)، أو فشل الرسم (503). */
 export type FailureRereadVerdict =
-  "version_conflict" | "pdf_request_required" | "pdf_render_failed";
+  "not_found" | "version_conflict" | "pdf_request_required" | "pdf_render_failed";
 
 /**
- * بيقرر جواب إعادة القراءة المتصلة بعد فشل الكائن (ADR-0044 §6): تعارض الإصدار أو الحالة الأول،
- * وبعده المراجعة أو الحزمة اللي راحت أو اتاستبدلت، وغير كده فشل الرسم. مافيش جواب بيوصف حالة
- * الشغل الجديد (`pdf_pending` ولا `failed`) لمرشّح اتعمل له fetch خلاص.
+ * بيقرر جواب إعادة القراءة المتصلة بعد فشل الكائن (ADR-0044 §2 و§6): فاتورة بقت لمالك تاني الأول
+ * (`not_found` زي المعاملة المقفولة بالظبط)، وبعده تعارض الإصدار أو الحالة، وبعده المراجعة أو الحزمة
+ * اللي راحت أو اتاستبدلت، وغير كده فشل الرسم. مافيش جواب بيوصف حالة الشغل الجديد (`pdf_pending`
+ * ولا `failed`) لمرشّح اتعمل له fetch خلاص.
  *
  * @param candidate المرشّح الأصلي
  * @param look ما اتقرا تاني: الفاتورة وجيلها وحقول حالته وحزمة الشغل
@@ -156,6 +166,10 @@ export function classifyFailureReread(
   look: PdfSecondLook,
 ): FailureRereadVerdict {
   const { target, generation, facts, bundle } = look;
+  // The same answer the locked pass gives (§2): the original's owner is part of what was compared.
+  if (target.patientId !== candidate.patientId || target.branchId !== candidate.branchId) {
+    return "not_found";
+  }
   if (target.version !== candidate.version || target.status !== candidate.status) {
     return "version_conflict";
   }

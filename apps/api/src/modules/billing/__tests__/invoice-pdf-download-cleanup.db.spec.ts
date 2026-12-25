@@ -118,6 +118,9 @@ afterEach(() => {
 
 afterAll(async () => {
   await clearDownloadRateKeys(redis);
+  // The capacity counter is global: a queued job left behind takes a slot from every later spec.
+  await clearInvoiceJobs(h.owner, C.clinicId, readyInvoice.id);
+  await clearInvoiceJobs(h.owner, C.clinicId, queuedInvoice.id);
   await closeHarness(h);
   await redis?.quit();
 });

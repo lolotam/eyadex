@@ -1,5 +1,6 @@
 import { sql, type Tx } from "@eyadex/db";
 
+import { invoicePdfStatus } from "../domain/invoice-pdf-state.ts";
 import type {
   PdfBundle,
   PdfCandidate,
@@ -111,9 +112,6 @@ const evidenceOf = (row: StateRow): PdfReadyEvidence => ({
   jobQuiescent: row.job_quiescent === true,
 });
 
-const provenReady = (row: StateRow): boolean =>
-  row.live === true && row.status === "ready" && Object.values(evidenceOf(row)).every(Boolean);
-
 /**
  * The eleven flags of a row as the state domain reads them; `null` for anything but a live ready job.
  *
@@ -154,7 +152,9 @@ export function factsOf(row: StateRow | undefined): PdfStateFacts {
  * @returns الحزمة، أو `null`
  */
 export function bundleOf(row: StateRow | undefined): PdfBundle | null {
-  if (row === undefined || !provenReady(row)) return null;
+  // One classifier for the eleven flags (ADR-0044 §3): the bundle exists only for what the state domain
+  // itself calls ready, so the reader and the decision can never judge a job differently.
+  if (row === undefined || invoicePdfStatus(factsOf(row)).status !== "ready") return null;
   const { upload_id: uploadId, artifact_id: artifactId, storage_key: storageKey } = row;
   const {
     cipher_key_version: cipherKeyVersion,

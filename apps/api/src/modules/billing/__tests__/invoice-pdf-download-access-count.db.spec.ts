@@ -38,6 +38,7 @@ import {
   seedDownloadBundle,
   streamOf,
 } from "./invoice-pdf-download-fixtures.ts";
+import { sqlTextOf } from "./invoice-pdf-request-fixtures.ts";
 import { clearInvoiceJobs, readGeneration, redisDbUrl } from "./invoice-pdf-status-fixtures.ts";
 
 // P1-1 / B6: exact access.read counts [2, 2] = 4 for clinic scope, and pass 1 takes zero row locks (Redis DB 10).
@@ -112,7 +113,7 @@ describe("DownloadInvoicePdf access count and pass 1 locklessness (B6 / P1-1)", 
             get(target, prop, receiver) {
               if (prop === "execute" && current === 0) {
                 return (q: unknown) => {
-                  pass1Sql.push(String((q as { queryChunks?: unknown[] })?.queryChunks ?? q));
+                  pass1Sql.push(sqlTextOf(q));
                   return target.execute(q as Parameters<typeof tx.execute>[0]);
                 };
               }
@@ -204,6 +205,8 @@ describe("DownloadInvoicePdf access count and pass 1 locklessness (B6 / P1-1)", 
       expect(lockSharedCalls).toEqual([1]);
       expect(headerCalls).toEqual([1]);
       expect(lockBundleCalls).toEqual([1]);
+      // The text of every statement of the first transaction, so a lock there cannot hide as an object.
+      expect(pass1Sql.length).toBeGreaterThan(0);
       expect(pass1Sql.some((s) => /\bFOR\s+SHARE\b/i.test(s))).toBe(false);
     } finally {
       result.release();

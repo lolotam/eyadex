@@ -82,6 +82,22 @@ describe("InvoicePdfReads handle, latch, and drain (P20 / B17 / §12.1)", () => 
     expect(drained).toBe(true);
   });
 
+  it("refuses a slot taken from inside an abort listener while draining, and still settles", async () => {
+    const reads = new InvoicePdfReads();
+    const first = reads.acquire()!;
+    let taken: ReturnType<InvoicePdfReads["acquire"]> | undefined;
+    first.signal.addEventListener("abort", () => {
+      taken = reads.acquire();
+    });
+
+    const draining = reads.drain();
+    expect(first.signal.aborted).toBe(true);
+    expect(taken).toBeNull();
+
+    first.release();
+    await draining;
+  });
+
   it("handles drain() with no handle and calling drain() twice cleanly (P3-1)", async () => {
     const reads = new InvoicePdfReads();
     await reads.drain();

@@ -81,14 +81,14 @@ export class InvoicePdfReads {
    */
   drain(): Promise<void> {
     if (this.#draining === undefined) {
-      // New reads stop first, then the outstanding ones are cancelled; nothing is detached.
-      for (const read of this.#outstanding) read.controller.abort();
-      this.#draining =
-        this.#outstanding.size === 0
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              this.#drained = resolve;
-            });
+      // New reads stop first: the promise exists before any abort listener runs, so a listener can never
+      // take a slot that nothing would release. Then the outstanding reads are cancelled over a snapshot,
+      // and nothing is detached.
+      this.#draining = new Promise<void>((resolve) => {
+        this.#drained = resolve;
+      });
+      for (const read of [...this.#outstanding]) read.controller.abort();
+      if (this.#outstanding.size === 0) this.#drained?.();
     }
     return this.#draining;
   }

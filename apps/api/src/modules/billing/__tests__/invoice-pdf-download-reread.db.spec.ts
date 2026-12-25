@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
