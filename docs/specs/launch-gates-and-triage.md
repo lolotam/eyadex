@@ -15,17 +15,25 @@ The acceptance checklists are in [launch-acceptance-checklists.md](launch-accept
   `/root/backups/`), staging 2026-12-08 (before `0077`, under `/root/eyadex-backups/`). No
   production receipt is recorded after 2026-10-07, although the ledger is recorded as holding 71
   files on 2026-11-03.
-- Not recorded anywhere: a restore drill (launch plan:103 and roadmap:165 are unchecked), a
-  scheduled production backup command with its destination and retention (only "a daily Dokploy
-  backup" is stated; "keeping 7" is written for staging only).
+- Recorded once: a restore drill, on 2026-12-25, on synthetic data and a local cluster only
+  ([receipt](backup-restore-and-migration-rehearsal.md)). Launch plan:103 and roadmap:165 stay
+  unchecked until the production dump itself has been restored.
+- Still not recorded: a scheduled production backup command with its destination and retention
+  (only "a daily Dokploy backup" is stated; "keeping 7" is written for staging only).
 - Proposed restore drill, on an isolated database or host and never on production:
   1. Take a fresh dump and its roles file; record both sizes and the SHA of each.
   2. `pg_restore -l` the archive and keep the listing.
-  3. Create an empty isolated database, restore with `pg_restore --no-owner --no-privileges`, then
-     apply the roles file on the isolated cluster.
+  3. Initialise the isolated cluster under a superuser name that is not among the roles; apply
+     the roles file there (`psql --single-transaction -v ON_ERROR_STOP=1 -f`); create an empty
+     database owned by the migration owner and restore with `pg_restore --exit-on-error`, keeping
+     owners and privileges. `--no-owner --no-privileges` restores the rows without any grant:
+     right for counting, wrong for a copy that anything runs on.
   4. Compare row counts of `clinics`, `patients`, `invoices`, `payments` and `audit_log` between
      the source and the restored copy, read-only on the source.
-  5. Record the receipt: date, source, files, sizes, counts, who ran it. Destroy the copy.
+  5. Run `db/sql/0022_revoke_temporary.sql` on the copy as its owner: a dump of one database does
+     not carry that database-level revoke, and `db/tests/temporary-objects.sql` fails on the copy
+     until it runs.
+  6. Record the receipt: date, source, files, sizes, counts, who ran it. Destroy the copy.
 - The medical keys runbook holds: a database backup is useless without the offline key copies of
   the same environment.
 
@@ -87,7 +95,7 @@ linked issue; the PR is mergeable. Verify the checks immediately before the merg
 - [ ] The F3 receipt is complete, or every open condition carries an explicit owner decision.
 - [ ] R9 was checked on real closings, or the owner accepts it as still open.
 - [ ] The medical catch-up check returned zero rows on both environments.
-- [ ] A backup receipt is younger than the last migration; one restore drill is recorded.
+- [ ] A backup receipt is younger than the last migration; one restore drill of a production dump is recorded (the local one of 2026-12-25 is not).
 - [ ] The monitoring minimum is chosen and on.
 - [ ] Real email delivery is recorded on staging; WhatsApp is recorded or accepted as unproven.
 - [ ] Invoice PDFs: `INVOICE_PDFS_ENABLED=false` is a valid launch state; activation is a separate
