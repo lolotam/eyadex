@@ -11,12 +11,12 @@ RUN sh build-tools.sh
 COPY ${PROBE}/package.json ${PROBE}/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 RUN mkdir /fonts && \
-    curl -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/Amiri-Regular.ttf -o /fonts/Amiri-Regular.ttf && \
-    curl -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/Amiri-Bold.ttf -o /fonts/Amiri-Bold.ttf && \
-    curl -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/OFL.txt -o /fonts/OFL.txt && \
+    curl --retry 5 --retry-all-errors --retry-delay 5 -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/Amiri-Regular.ttf -o /fonts/Amiri-Regular.ttf && \
+    curl --retry 5 --retry-all-errors --retry-delay 5 -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/Amiri-Bold.ttf -o /fonts/Amiri-Bold.ttf && \
+    curl --retry 5 --retry-all-errors --retry-delay 5 -fsSL https://raw.githubusercontent.com/google/fonts/fffdadf0f0c9cc1ec8b407063424a8bfbee05611/ofl/amiri/OFL.txt -o /fonts/OFL.txt && \
     echo 'ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7  /fonts/Amiri-Regular.ttf' | sha256sum -c - && \
     echo 'cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827  /fonts/Amiri-Bold.ttf' | sha256sum -c -
-RUN curl -fsSL https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz -o /tmp/typst.tar.xz && \
+RUN curl --retry 5 --retry-all-errors --retry-delay 5 -fsSL https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz -o /tmp/typst.tar.xz && \
     echo 'a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c  /tmp/typst.tar.xz' | sha256sum -c - && \
     tar -xJf /tmp/typst.tar.xz -C /opt
 COPY ${PROBE}/qpdf-memory.cc ./
