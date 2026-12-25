@@ -240,17 +240,19 @@ Then, in a browser:
 
 ## 10. Secrets the owner pastes (names only)
 
-| Where                     | Secret                                                                     |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `eyadex-postgres-staging` | Postgres owner password; the four role passwords via `\password` (§3a)     |
-| `eyadex-redis-staging`    | Redis password                                                             |
-| `eyadex-api-staging`      | `DATABASE_URL`, `AUTH_DATABASE_URL`, `PLATFORM_DATABASE_URL`, `REDIS_URL`, |
-|                           | `BETTER_AUTH_SECRET`, `OUTBOX_SEAL_KEY`, `MAIL_PROVIDER_SEAL_KEY`          |
-| `eyadex-worker-staging`   | `DATABASE_URL`, `DISPATCHER_DATABASE_URL`, `PLATFORM_DATABASE_URL`,        |
-|                           | `OUTBOX_SEAL_KEY`,                                                         |
-|                           | `MAIL_PROVIDER_SEAL_KEY`, `RESEND_API_KEY`, optional `SMTP_PASSWORD`       |
-|                           | `INVOICE_LINK_SEAL_KEY` (finance F1, worker only)                          |
-| bootstrap (§8, stdin)     | the first platform account's password                                      |
+| Where                                            | Secret                                                                                                                                    |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `eyadex-postgres-staging`                        | Postgres owner password; the four role passwords via `\password` (§3a)                                                                    |
+| `eyadex-redis-staging`                           | Redis password                                                                                                                            |
+| `eyadex-api-staging`                             | `DATABASE_URL`, `AUTH_DATABASE_URL`, `PLATFORM_DATABASE_URL`, `REDIS_URL`,                                                                |
+|                                                  | `BETTER_AUTH_SECRET`, `OUTBOX_SEAL_KEY`, `MAIL_PROVIDER_SEAL_KEY`                                                                         |
+| `eyadex-worker-staging`                          | `DATABASE_URL`, `DISPATCHER_DATABASE_URL`, `PLATFORM_DATABASE_URL`,                                                                       |
+|                                                  | `OUTBOX_SEAL_KEY`,                                                                                                                        |
+|                                                  | `MAIL_PROVIDER_SEAL_KEY`, `RESEND_API_KEY`, optional `SMTP_PASSWORD`                                                                      |
+|                                                  | `INVOICE_LINK_SEAL_KEY` (finance F1, worker only)                                                                                         |
+| `eyadex-worker-staging` (invoice PDF, off today) | `INVOICE_PDF_BLOB_S3_ACCESS_KEY`, `INVOICE_PDF_BLOB_S3_SECRET_KEY`, `INVOICE_PDF_LOGO_S3_ACCESS_KEY`, `INVOICE_PDF_LOGO_S3_SECRET_KEY`    |
+| `eyadex-api-staging` (invoice PDF, off today)    | `INVOICE_PDF_READ_S3_ACCESS_KEY`, `INVOICE_PDF_READ_S3_SECRET_KEY`; the other invoice PDF names are not secrets and are in `.env.example` |
+| bootstrap (§8, stdin)                            | the first platform account's password                                                                                                     |
 
 Every value is new for staging. None is copied from, or derived from, a production value.
 
