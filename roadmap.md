@@ -160,11 +160,11 @@
 - [ ] Web Card 1(b): invoice page, receipt page and PDF buttons, after the PDF stack is synced
 - [ ] Owner: separately decide whether to lift the PDF HOLD; #162–#171 are merged, so what follows the lift is storage provisioning, the production migrations `0077`–`0078` (#197) and activation; prepared runbooks, plan only and nothing executed: `docs/specs/production-migration-lock-plan.md` and `docs/specs/invoice-pdf-storage-and-activation.md`
 - [ ] Orchestrator: PDF worker wiring — P4b-3a merged disabled in #205, P4b-3b in #208 and #209 (closed #195 and #206), all three P4b-3c pull requests in #213 (expiry and the deletion protocol), #216 (independent scans and evidence probes) and #218 (scoped dispatcher purge, closed #196), #219 (closed #214), and P4b-3d.1 in #221 (runtime config, prerequisites and clinic finder); P4b-3d.2a (#222), P4b-3d.2b and P4b-3d.3 remain before the storage and activation slices after the HOLD lift and gates
-- [ ] Owner/orchestrator: F3 inputs — taxed R3/R4 row, production permission smoke, owner XLSX/real-rows checks, disposition of expanded data gaps, and final F3 receipt
-- [ ] Orchestrator: confirm and complete the ICD-10-CM load and `medical-release-catch-up.sql` on staging and production
-- [ ] Orchestrator: backups with a tested restore, error monitoring, real email/WhatsApp delivery
+- [ ] Owner/orchestrator: F3 inputs — taxed R3/R4 row, production permission smoke, owner XLSX/real-rows checks, disposition of expanded data gaps, and final F3 receipt The open conditions, the tax-trial procedure and the receipt template are in `docs/specs/launch-acceptance-checklists.md` (2026-12-25).
+- [ ] Orchestrator: confirm and complete the ICD-10-CM load and `medical-release-catch-up.sql` on staging and production Read-only check and run steps: `docs/specs/launch-acceptance-checklists.md` §2.
+- [ ] Orchestrator: backups with a tested restore, error monitoring, real email/WhatsApp delivery Recorded state and proposed procedures: `docs/specs/launch-gates-and-triage.md` §1.
 - [ ] Release gates on Node 24 / pnpm 12.5.1 and staging check for every persona (ar/en, 1440/390, print)
 - [ ] R9 read-only check on the first clinic with real closings (no seeded data)
-- [ ] Owner: launch go/no-go
+- [ ] Owner: launch go/no-go The go/no-go list, the rollback lines and the launch receipt template are in `docs/specs/launch-gates-and-triage.md` §2; the triage of open items is its §3.
 
 Out of launch scope: F4, per-clinic public pages and landing-page builder, specialty sections, and AI. Each needs its own specification and owner decisions before implementation.
