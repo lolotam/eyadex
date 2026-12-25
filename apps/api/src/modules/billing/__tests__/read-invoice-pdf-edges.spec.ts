@@ -209,7 +209,7 @@ describe("P15 extra proofs — hook throw, abort during dispose, non-byte chunk,
         new AbortController().signal,
       );
       expect(result.equals(payload)).toBe(true);
-      expect(seen.length).toBeGreaterThanOrEqual(2);
+      expect(seen).toHaveLength(4);
       expect(seen.every((c) => c.sameThis && c.clinicId === CLINIC_ID)).toBe(true);
       expect(seen[0]?.ref).toEqual({
         table: "invoice_pdf_upload_attempts",
