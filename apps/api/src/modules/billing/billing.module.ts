@@ -29,6 +29,7 @@ import {
   type Clock,
 } from "../tenancy/index.ts";
 import { InvoicePdfController } from "./http/invoice-pdf.controller.ts";
+import { InvoicePdfRequestController } from "./http/invoice-pdf-request.controller.ts";
 import { InvoicePdfStatusController } from "./http/invoice-pdf-status.controller.ts";
 import { ReceiptPdfController } from "./http/receipt-pdf.controller.ts";
 import type { ReceiptPdfRenderer } from "./ports/receipt-pdf.ts";
@@ -118,6 +119,8 @@ export class BillingModule {
    * @param modelPdf راسم النموذج للاختبارات؛ لا يفعّل الرسم في إعداد التشغيل الافتراضي
    * @param invoicePdfStatus مراجعة الراسم الموثوقة لمسار حالة الـ PDF (الاختبارات بس)؛ غايبه = المسار
    *   عاطل وبيرد 503 بعلامة `pdf_unavailable`
+   * @param invoicePdfRequest مراجعة الراسم الموثوقة لمسار طلب الـ PDF؛ غايبه = المسار عاطل وبيرد 503
+   *   بعلامة `pdf_unavailable`
    * @returns الموديول
    */
   static forRoot(
@@ -127,6 +130,7 @@ export class BillingModule {
     modelPdf?: InvoicePdfModelRenderer,
     receiptPdf?: ReceiptPdfRenderer,
     invoicePdfStatus?: { readonly rendererRevision: string },
+    invoicePdfRequest?: { readonly rendererRevision: string },
   ): DynamicModule {
     // One renderer for the invoice page and the patient's link (spec §3.3, §8 rule 16).
     const blobs = blobStore ?? blobStoreFromEnv(process.env);
@@ -139,6 +143,7 @@ export class BillingModule {
         InvoiceSendController,
         InvoicePdfController,
         InvoicePdfStatusController,
+        InvoicePdfRequestController,
         ReceiptPdfController,
         PublicInvoiceController,
         SettingsController,
@@ -160,7 +165,7 @@ export class BillingModule {
             patientRevision,
             headerRevisions,
           },
-          { invoicePdf, modelPdf, status: invoicePdfStatus },
+          { invoicePdf, modelPdf, status: invoicePdfStatus, request: invoicePdfRequest },
         ),
         ...(exports === undefined
           ? []

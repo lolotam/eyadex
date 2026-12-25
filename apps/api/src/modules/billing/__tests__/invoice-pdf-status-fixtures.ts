@@ -39,6 +39,7 @@ export function redisDbUrl(index: number): string {
 export async function openStatusHarness(
   deps: Partial<Pick<AppDependencies, "invoicePdf">> & {
     readonly invoicePdfStatus?: { readonly rendererRevision: string };
+    readonly invoicePdfRequest?: { readonly rendererRevision: string };
   } = {},
   env: Record<string, string> = {},
 ): Promise<Harness> {

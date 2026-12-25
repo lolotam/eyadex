@@ -14,9 +14,12 @@ import type { InvoicePdfHeaderReader, InvoicePdfModelRenderer } from "./ports/in
 import type { InvoicePdfAccessReader } from "./ports/invoice-pdf-access.ts";
 import type { InvoicePdfRenderer } from "./ports/invoice-pdf.ts";
 import type { PdfHeaderRevisions, PdfPatientRevision } from "./ports/pdf-display-revisions.ts";
+import { invoicePdfRequestLimitRules } from "./domain/invoice-pdf-rate-limit.ts";
 import {
   INVOICE_PDF_RATE_LIMIT,
   INVOICE_PDFS,
+  INVOICE_PDF_REQUEST,
+  INVOICE_PDF_REQUEST_RATE_LIMIT,
   INVOICE_PDF_STATUS,
   PUBLIC_INVOICE_LINKS,
 } from "./ports/tokens.ts";
@@ -28,6 +31,10 @@ import { InvoicePdfDocument } from "./rendering/invoice-pdf-document.ts";
 import { UnavailableInvoicePdf } from "./rendering/unavailable-invoice-pdf.ts";
 import { InvoicePdfs } from "./use-cases/invoice-pdf/invoice-pdf.ts";
 import { InvoicePdfAccess } from "./use-cases/invoice-pdf-access.ts";
+import {
+  SubmitInvoicePdf,
+  UnavailableInvoicePdfRequest,
+} from "./use-cases/submit-invoice-pdf/submit-invoice-pdf.ts";
 import { PublicInvoiceLinks } from "./use-cases/public-link/public-link.ts";
 
 const PDF_RENDERER = Symbol("billing.InvoicePdfRenderer");
@@ -93,6 +100,58 @@ function invoicePdfStatusProviders(
 }
 
 /**
+ * The request route's providers (ADR-0044 §5). Absent, the route is off: it checks ordinary invoice
+ * visibility on columns that exist before the ledger and answers the `pdf_unavailable` marker. Present,
+ * it binds the submission with the real adapters, and only then is its limiter bound.
+ */
+function invoicePdfRequestProviders(
+  adapters: InvoicePdfAdapters,
+  request: { readonly rendererRevision: string } | undefined,
+): Provider[] {
+  if (request === undefined) {
+    return [
+      {
+        provide: INVOICE_PDF_REQUEST,
+        inject: [DATABASE, CLOCK],
+        useFactory: (db: Database, clock: Clock) =>
+          new UnavailableInvoicePdfRequest({
+            db,
+            access: new InvoicePdfAccess({
+              access: adapters.access,
+              patients: adapters.patients,
+              clock,
+            }),
+          }),
+      },
+    ];
+  }
+  return [
+    {
+      provide: INVOICE_PDF_REQUEST,
+      inject: [DATABASE, CLOCK],
+      useFactory: (db: Database, clock: Clock) =>
+        new SubmitInvoicePdf({
+          db,
+          clock,
+          rendererRevision: request.rendererRevision,
+          access: adapters.access,
+          patients: adapters.patients,
+          patientRevision: adapters.patientRevision,
+          headerRevisions: adapters.headerRevisions,
+          state: new PgInvoicePdfState(),
+          ids: systemUuidV7(),
+        }),
+    },
+    {
+      provide: INVOICE_PDF_REQUEST_RATE_LIMIT,
+      inject: [AUTH_RATE_LIMIT],
+      useFactory: (rateLimit: AuthRateLimit) =>
+        new ClinicInvoicePdfRateLimit(rateLimit.limiter, invoicePdfRequestLimitRules),
+    },
+  ];
+}
+
+/**
  * The invoice PDF providers of the billing module: one renderer for the invoice page and the patient's
  * link (spec §3.3), and the status route, off unless a trusted renderer revision is supplied.
  *
@@ -106,6 +165,7 @@ export function invoicePdfProviders(
     readonly invoicePdf?: InvoicePdfRenderer | undefined;
     readonly modelPdf?: InvoicePdfModelRenderer | undefined;
     readonly status?: { readonly rendererRevision: string } | undefined;
+    readonly request?: { readonly rendererRevision: string } | undefined;
   },
 ): Provider[] {
   return [
@@ -149,5 +209,6 @@ export function invoicePdfProviders(
         }),
     },
     ...invoicePdfStatusProviders(adapters, runtime.status),
+    ...invoicePdfRequestProviders(adapters, runtime.request),
   ];
 }
