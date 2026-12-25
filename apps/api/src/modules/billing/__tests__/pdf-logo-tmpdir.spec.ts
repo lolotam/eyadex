@@ -1,12 +1,16 @@
 import { access, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOGO_MAX_BYTES } from "../domain/logo.ts";
-import { pdfLogoFile } from "./pdf-logo-file.ts";
-import { PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
+import { pdfLogoFile } from "../rendering/pdf-logo-file.ts";
+import { PdfCleanupError, PdfProcessError } from "../rendering/pdf-process.ts";
 
-const fsMock = vi.hoisted(() => ({ failWrite: false }));
+const fsMock = vi.hoisted(() => ({
+  failWrite: false,
+  writeCalls: 0,
+  parentExistedOnWrite: false,
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -14,7 +18,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       // Only force writeFile failure when explicitly toggled; all other fs calls stay real.
-      if (fsMock.failWrite) throw new Error("synthetic disk full");
+      if (fsMock.failWrite) {
+        fsMock.writeCalls += 1;
+        const target = typeof args[0] === "string" ? args[0] : undefined;
+        if (target) {
+          await actual.stat(dirname(target)).then(
+            (info) => {
+              fsMock.parentExistedOnWrite = info.isDirectory();
+            },
+            () => {
+              fsMock.parentExistedOnWrite = false;
+            },
+          );
+        }
+        throw new Error("synthetic disk full");
+      }
       return actual.writeFile(...args);
     },
   };
@@ -37,12 +55,14 @@ async function withIsolatedTmp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
-describe("pdfLogoFile", () => {
+describe("pdfLogoFile temp directory behavior", () => {
   afterEach(() => {
     fsMock.failWrite = false;
+    fsMock.writeCalls = 0;
+    fsMock.parentExistedOnWrite = false;
   });
 
-  it("writes a private 0700 directory and 0600 logo.png/logo.jpg and removes both on dispose", async () => {
+  it("writes distinct 0700 directories with 0600 logo.png and logo.jpg and removes both on dispose", async () => {
     await withIsolatedTmp(async (dir) => {
       const roots = new Set<string>();
       for (const [bytes, expectedName] of [
@@ -68,36 +88,41 @@ describe("pdfLogoFile", () => {
     });
   });
 
-  it("refuses invalid, empty, and oversize bytes with PdfProcessError before creating a directory", async () => {
+  it("refuses invalid, empty, and oversize bytes with plain PdfProcessError before creating a directory", async () => {
     await withIsolatedTmp(async (dir) => {
       const over = Buffer.alloc(LOGO_MAX_BYTES + 1, 0);
       PNG.copy(over);
       for (const invalid of [Buffer.alloc(0), Buffer.from("GIF89a"), over]) {
         const failure = await pdfLogoFile(invalid).catch((error: unknown) => error);
         expect(failure).toBeInstanceOf(PdfProcessError);
+        expect(failure).not.toBeInstanceOf(PdfCleanupError);
         expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
       }
       expect(await readdir(dir)).toEqual([]);
     });
   });
 
-  it("cleans up the directory and throws PdfProcessError when writing fails", async () => {
+  it("cleans up the directory and throws plain PdfProcessError when writing fails", async () => {
     await withIsolatedTmp(async (dir) => {
       fsMock.failWrite = true;
       const failure = await pdfLogoFile(PNG).catch((error: unknown) => error);
+      expect(fsMock.writeCalls).toBe(1);
+      expect(fsMock.parentExistedOnWrite).toBe(true);
       expect(failure).toBeInstanceOf(PdfProcessError);
+      expect(failure).not.toBeInstanceOf(PdfCleanupError);
       expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
       expect(await readdir(dir)).toEqual([]);
     });
   });
 
-  it("throws PdfProcessError when mkdtemp fails on an unusable TMPDIR", async () => {
+  it("throws plain PdfProcessError when mkdtemp fails on an unusable TMPDIR", async () => {
     const previous = process.env["TMPDIR"];
     const base = await mkdtemp(join(tmpdir(), "eyadex-api-logo-missing-"));
     process.env["TMPDIR"] = join(base, "does-not-exist");
     try {
       const failure = await pdfLogoFile(PNG).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PdfProcessError);
+      expect(failure).not.toBeInstanceOf(PdfCleanupError);
       expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
       expect(await readdir(base)).toEqual([]);
     } finally {

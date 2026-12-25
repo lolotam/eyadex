@@ -13,7 +13,7 @@ export async function pdfLogoFile(bytes: Buffer) {
     root = await mkdtemp(join(tmpdir(), "eyadex-pdf-logo-"));
   } catch {
     // A missing, unwritable or full TMPDIR fails before any directory exists, so there is nothing
-    // to discard; left raw, the errno would be classified as an unmapped failure.
+    // to discard; left raw, the errno would not be the renderer's fixed render error.
     throw new PdfProcessError("pdf_render_failed");
   }
   const name = type === "image/png" ? "logo.png" : "logo.jpg";
