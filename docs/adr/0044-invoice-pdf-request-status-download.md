@@ -98,7 +98,8 @@ of PR #182 stays a detail of the 503 `unknown` answer.
 Fastify's `exposeHeadRoutes` defaults to `true`, which runs every `GET` handler for a `HEAD` request
 and drops the body. For a download that would write an audit row for a document nobody received. The
 P5 routes refuse `HEAD` with 404 before any guard. Other routes keep their behaviour and are tracked
-by #230.
+by #230. **Superseded by ADR-0045:** no `GET` route has a `HEAD` twin any more, and the refusal list
+of this section is gone.
 
 ### 11. No schema change
 
