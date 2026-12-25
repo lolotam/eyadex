@@ -1,0 +1,153 @@
+import type { Provider } from "@nestjs/common";
+import type { Database } from "@eyadex/db";
+import { systemUuidV7 } from "@eyadex/ids";
+
+import type { BlobStore } from "../../shared/blob/blob-store.ts";
+import { DATABASE } from "../../shared/database.provider.ts";
+// identity/index.ts exports the shared limiter's token (CLAUDE.architecture.md §2.2).
+import { AUTH_RATE_LIMIT, type AuthRateLimit } from "../identity/index.ts";
+import { CLOCK, type Clock } from "../tenancy/index.ts";
+import { ClinicInvoicePdfRateLimit } from "./persistence/clinic-invoice-pdf-rate-limit.ts";
+import { PgInvoicePdfState } from "./persistence/pg-invoice-pdf-state.ts";
+import type { BillingPatientReader } from "./ports/billing-patients.ts";
+import type { InvoicePdfHeaderReader, InvoicePdfModelRenderer } from "./ports/invoice-pdf-model.ts";
+import type { InvoicePdfAccessReader } from "./ports/invoice-pdf-access.ts";
+import type { InvoicePdfRenderer } from "./ports/invoice-pdf.ts";
+import type { PdfHeaderRevisions, PdfPatientRevision } from "./ports/pdf-display-revisions.ts";
+import {
+  INVOICE_PDF_RATE_LIMIT,
+  INVOICE_PDFS,
+  INVOICE_PDF_STATUS,
+  PUBLIC_INVOICE_LINKS,
+} from "./ports/tokens.ts";
+import {
+  InvoicePdfStatusReads,
+  UnavailableInvoicePdfStatus,
+} from "./queries/invoice-pdf-status.ts";
+import { InvoicePdfDocument } from "./rendering/invoice-pdf-document.ts";
+import { UnavailableInvoicePdf } from "./rendering/unavailable-invoice-pdf.ts";
+import { InvoicePdfs } from "./use-cases/invoice-pdf/invoice-pdf.ts";
+import { InvoicePdfAccess } from "./use-cases/invoice-pdf-access.ts";
+import { PublicInvoiceLinks } from "./use-cases/public-link/public-link.ts";
+
+const PDF_RENDERER = Symbol("billing.InvoicePdfRenderer");
+
+/** Every adapter the invoice PDF providers need, constructed by billing.module.ts at the module boundary. */
+export interface InvoicePdfAdapters {
+  readonly blobs: BlobStore;
+  readonly patients: BillingPatientReader;
+  readonly access: InvoicePdfAccessReader;
+  readonly header: InvoicePdfHeaderReader;
+  readonly patientRevision: PdfPatientRevision;
+  readonly headerRevisions: PdfHeaderRevisions;
+}
+
+/**
+ * The status route's providers. Absent, the route is off: it checks ordinary invoice visibility on
+ * columns that exist before the ledger and answers the `pdf_unavailable` marker. Present, it reads the
+ * real adapters, and only then is the limiter bound (ADR-0044 §2).
+ */
+function invoicePdfStatusProviders(
+  adapters: InvoicePdfAdapters,
+  status: { readonly rendererRevision: string } | undefined,
+): Provider[] {
+  if (status === undefined) {
+    return [
+      {
+        provide: INVOICE_PDF_STATUS,
+        inject: [DATABASE, CLOCK],
+        useFactory: (db: Database, clock: Clock) =>
+          new UnavailableInvoicePdfStatus({
+            db,
+            access: new InvoicePdfAccess({
+              access: adapters.access,
+              patients: adapters.patients,
+              clock,
+            }),
+          }),
+      },
+    ];
+  }
+  return [
+    {
+      provide: INVOICE_PDF_STATUS,
+      inject: [DATABASE, CLOCK],
+      useFactory: (db: Database, clock: Clock) =>
+        new InvoicePdfStatusReads({
+          db,
+          access: adapters.access,
+          patients: adapters.patients,
+          patientRevision: adapters.patientRevision,
+          headerRevisions: adapters.headerRevisions,
+          state: new PgInvoicePdfState(),
+          rendererRevision: status.rendererRevision,
+          clock,
+        }),
+    },
+    {
+      provide: INVOICE_PDF_RATE_LIMIT,
+      inject: [AUTH_RATE_LIMIT],
+      useFactory: (rateLimit: AuthRateLimit) => new ClinicInvoicePdfRateLimit(rateLimit.limiter),
+    },
+  ];
+}
+
+/**
+ * The invoice PDF providers of the billing module: one renderer for the invoice page and the patient's
+ * link (spec §3.3), and the status route, off unless a trusted renderer revision is supplied.
+ *
+ * @param adapters the adapters billing.module.ts constructed for these providers
+ * @param runtime what a test may inject: a renderer, a model renderer, and the enabled status route
+ * @returns the Nest providers
+ */
+export function invoicePdfProviders(
+  adapters: InvoicePdfAdapters,
+  runtime: {
+    readonly invoicePdf?: InvoicePdfRenderer | undefined;
+    readonly modelPdf?: InvoicePdfModelRenderer | undefined;
+    readonly status?: { readonly rendererRevision: string } | undefined;
+  },
+): Provider[] {
+  return [
+    {
+      provide: PDF_RENDERER,
+      inject: [DATABASE],
+      useFactory: (db: Database) =>
+        runtime.invoicePdf ??
+        (runtime.modelPdf
+          ? new InvoicePdfDocument({
+              db,
+              patients: adapters.patients,
+              blobs: adapters.blobs,
+              header: adapters.header,
+              renderer: runtime.modelPdf,
+            })
+          : new UnavailableInvoicePdf()),
+    },
+    {
+      provide: INVOICE_PDFS,
+      inject: [DATABASE, CLOCK, PDF_RENDERER],
+      useFactory: (db: Database, clock: Clock, pdf: InvoicePdfRenderer) =>
+        new InvoicePdfs({
+          db,
+          clock,
+          ids: systemUuidV7(),
+          patients: adapters.patients,
+          pdf,
+          access: adapters.access,
+        }),
+    },
+    {
+      provide: PUBLIC_INVOICE_LINKS,
+      inject: [DATABASE, CLOCK, PDF_RENDERER],
+      useFactory: (db: Database, clock: Clock, pdf: InvoicePdfRenderer) =>
+        new PublicInvoiceLinks({
+          db,
+          clock,
+          ids: systemUuidV7(),
+          pdf,
+        }),
+    },
+    ...invoicePdfStatusProviders(adapters, runtime.status),
+  ];
+}
