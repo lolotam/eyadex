@@ -130,7 +130,9 @@ Both need the same gates: green checks, an independent review, the staging check
   answers `409 pdf_pending` while a PDF is being made and `409 pdf_request_required` when there is none to
   deliver (`apps/api/src/modules/billing/domain/invoice-pdf-download.ts:69-71`; the statuses in
   `apps/api/src/shared/errors.ts:92-93`). The web must send the request and read the status before any
-  activation: see the cards brief, `.lovable/plan/pdf-cards-after-the-settlement-web-only-2026-12-25.md`.
+  activation. Its contract is the section "Handoff contract for the web" of
+  `docs/superpowers/plans/2026-12-25-p5-invoice-pdf-request-status-download.md`; the cards brief
+  `.lovable/plan/pdf-cards-after-the-settlement-web-only-2026-12-25.md` places it in the order of work.
 
 ## 8. Rollback lines
 
