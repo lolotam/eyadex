@@ -12,16 +12,18 @@ mkdir -p "$PDF_PROOF_OUTPUT"
 in_container() { docker exec "$PDF_PROOF_CONTAINER" "$@"; }
 
 # The proof module validates the database name when it is imported, which is after the drop below, so
-# the same rule is applied here first: nothing is dropped on a name that module would refuse.
+# the same rule is applied here first: nothing is dropped on a name that module would refuse. The module
+# sets no length limit; here there is one, because PostgreSQL cuts an identifier at 63 bytes, and a longer
+# name would drop a database other than the one named.
 valid_name() {
   local LC_ALL=C
-  [[ "$1" =~ ^[a-z][a-z0-9_]*$ ]]
+  [[ "$1" =~ ^[a-z][a-z0-9_]*$ ]] && [ "${#1}" -le 63 ]
 }
 
 drop_leftovers() {
   local problem="" leftover
   if ! valid_name "$PDF_PROOF_DATABASE"; then
-    problem="it does not match ^[a-z][a-z0-9_]*$"
+    problem="it does not match ^[a-z][a-z0-9_]*$, or is longer than 63 bytes"
   elif [[ "$PDF_PROOF_DATABASE" != *pdf* ]]; then
     problem='it does not contain "pdf"'
   elif [[ "$PDF_PROOF_DATABASE" == eyadex_pdf_role_preflight || "$PDF_PROOF_DATABASE" == eyadex_pdf_rollback ]]; then
