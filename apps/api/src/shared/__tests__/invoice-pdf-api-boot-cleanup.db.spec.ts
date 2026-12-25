@@ -89,9 +89,11 @@ beforeEach(async () => {
   await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
 });
 
-afterEach(() => {
+// The job rows go after every test: nothing of this suite stays in the shared database (see the wiring spec).
+afterEach(async () => {
   fsControl.armed = false;
   store.override = undefined;
+  await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
 });
 
 afterAll(async () => {

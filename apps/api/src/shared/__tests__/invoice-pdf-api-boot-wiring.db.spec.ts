@@ -87,9 +87,12 @@ beforeEach(async () => {
   await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
 });
 
-afterEach(() => {
+// The job rows go after every test, not only before the next one: a queued job holds a slot of the global
+// capacity counter, which the worker's database specs expect at zero when CI runs them after this suite.
+afterEach(async () => {
   store.override = undefined;
   vi.restoreAllMocks();
+  await clearInvoiceJobs(h.owner, C.clinicId, invoice.id);
 });
 
 afterAll(async () => {

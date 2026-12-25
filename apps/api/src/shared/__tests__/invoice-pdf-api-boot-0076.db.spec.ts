@@ -46,11 +46,17 @@ beforeEach(() => {
   store.reset();
 });
 
+// The database goes whatever the cleanup above did: a failure in beforeAll or in a test must not leave it behind.
 afterAll(async () => {
-  await clearAllPdfRateKeys(redis);
-  await store?.stop();
-  await redis?.quit();
-  dropDb(DB_0076);
+  try {
+    if (redis !== undefined) {
+      await clearAllPdfRateKeys(redis);
+      await redis.quit();
+    }
+    await store?.stop();
+  } finally {
+    dropDb(DB_0076);
+  }
 }, 30_000);
 
 describe("invoice PDF boot catalogue proof — 0076 refusal and whole-baseline pin (Group 7a)", () => {
@@ -58,13 +64,15 @@ describe("invoice PDF boot catalogue proof — 0076 refusal and whole-baseline p
     const saved = saveDbEnv();
     const boot = composeInvoicePdfs(loopbackPdfEnv(store, "d2-0076-v1"));
     expect(boot).not.toBeNull();
-    const h = await openDownloadHarness(boot!.facets, {
-      REDIS_URL,
-      DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_APP_URL"), DB_0076),
-      AUTH_DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_AUTH_URL"), DB_0076),
-      PLATFORM_DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_PLATFORM_URL"), DB_0076),
-    });
+    let h: Awaited<ReturnType<typeof openDownloadHarness>> | undefined;
     try {
+      // Inside the try: the harness rewrites the three URLs before it can fail, and they are put back below.
+      h = await openDownloadHarness(boot!.facets, {
+        REDIS_URL,
+        DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_APP_URL"), DB_0076),
+        AUTH_DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_AUTH_URL"), DB_0076),
+        PLATFORM_DATABASE_URL: urlForDb(needEnv("EYADEX_TEST_PLATFORM_URL"), DB_0076),
+      });
       let caught: unknown;
       try {
         await boot!.prove(h.app);
@@ -74,17 +82,21 @@ describe("invoice PDF boot catalogue proof — 0076 refusal and whole-baseline p
       expectApiConfigVars(caught, ["DATABASE_URL"]);
       expect(store.requests).toEqual([]);
     } finally {
-      await closeHarness(h);
-      await boot!.release();
-      restoreDbEnv(saved);
+      try {
+        await closeHarness(h);
+        await boot!.release();
+      } finally {
+        restoreDbEnv(saved);
+      }
     }
   });
 
   it("resolves prove(app) on the default whole-baseline database with exactly one GetBucketVersioning request", async () => {
     const boot = composeInvoicePdfs(loopbackPdfEnv(store, "d2-baseline-v1"));
     expect(boot).not.toBeNull();
-    const h = await openDownloadHarness(boot!.facets, { REDIS_URL });
+    let h: Awaited<ReturnType<typeof openDownloadHarness>> | undefined;
     try {
+      h = await openDownloadHarness(boot!.facets, { REDIS_URL });
       await expect(boot!.prove(h.app)).resolves.toBeUndefined();
       expect(store.requests).toHaveLength(1);
       expect(store.requests[0]?.operation).toBe("GetBucketVersioning");
