@@ -41,9 +41,7 @@ jobs:
 
   db:
     runs-on: ubuntu-latest
-    # Sequential migration/API/worker/auth suites exceed 15 minutes on hosted runners. The suites grew
-    # with the PDF work: on 2026-12-25 the last eighteen green runs of this job took 18.8 to 29.9
-    # minutes for near-identical trees (hosted runner speed), and one more was cancelled at 30.
+    # Sequential migration/API/worker/auth suites exceed 15 minutes on hosted runners; on 2026-12-25 the slowest green run of this job took 29.9 minutes and two were cancelled at 30 (PR #263).
     timeout-minutes: 45
     services:
       postgres:
