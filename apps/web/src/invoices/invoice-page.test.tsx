@@ -131,8 +131,8 @@ describe("the header's tap targets on phones", () => {
       screen.getByRole("button", { name: "إلغاء الفاتورة" }),
     ];
     for (const target of targets) {
-      expect(target.className).toContain("max-sm:min-h-11");
-      expect(target.className).not.toMatch(/(^|\s)min-h-11(\s|$)/);
+      expect(target.classList.contains("max-sm:min-h-11")).toBe(true);
+      expect(target.classList.contains("min-h-11")).toBe(false);
     }
   });
 });
@@ -173,7 +173,9 @@ describe("the PDF button", () => {
     try {
       const view = show(OWN);
       fireEvent.click(screen.getByRole("button", { name: "PDF / طباعة" }));
-      expect(await screen.findByRole("alert")).toBeTruthy();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("تعذّر فتح ملف PDF — حدث خطأ ما");
+      expect(alert.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
       const nextId = "00000000-0000-7000-8000-000000000002";
       state.invoice = { ...invoiceAt(OWN), id: nextId };
       view.rerender(page(nextId));

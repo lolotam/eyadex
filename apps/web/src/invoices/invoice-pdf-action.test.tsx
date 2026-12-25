@@ -96,20 +96,33 @@ describe("invoice PDF feedback", () => {
       const open = vi.spyOn(window, "open").mockReturnValue(windowTab as unknown as Window);
       show(lang);
       const button = await screen.findByRole("button", { name: messages[lang].pdf });
+      const status = screen.getByRole("status");
+      expect(status).toHaveTextContent("");
+      expect(status).toHaveAttribute("aria-live", "polite");
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute("aria-busy", "false");
+      expect(button).not.toHaveAttribute("aria-describedby");
       fireEvent.click(button);
       fireEvent.click(button);
       expect(await screen.findByRole("status")).toHaveTextContent(messages[lang].pending);
+      expect(screen.getByRole("status")).toBe(status);
+      expect(status).toHaveAttribute("aria-live", "polite");
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute("aria-busy", "true");
-      expect(button).toHaveAttribute("aria-describedby", screen.getByRole("status").id);
+      expect(button).toHaveAttribute("aria-describedby", status.id);
       // One gap between the button and its text, as before the region was always mounted.
-      expect(screen.getByRole("status").className).toBe("ps-2 text-sm text-muted-foreground");
+      expect(status.className).toBe("ps-2 text-sm text-muted-foreground");
       expect(open).toHaveBeenCalledTimes(1);
       expect(api.pdf).toHaveBeenCalledTimes(1);
       await act(async () => request.resolve(blob));
       await waitFor(() => expect(windowTab.location.href).toBe("blob:synthetic-pdf"));
-      expect(screen.getByRole("status")).toHaveTextContent("");
+      expect(screen.getByRole("status")).toBe(status);
+      expect(status).toHaveTextContent("");
+      expect(status).toHaveAttribute("aria-live", "polite");
+      expect(status.className).toBe("text-sm text-muted-foreground");
       expect(button).toBeEnabled();
+      expect(button).toHaveAttribute("aria-busy", "false");
+      expect(button).not.toHaveAttribute("aria-describedby");
     },
   );
 
@@ -125,9 +138,17 @@ describe("invoice PDF feedback", () => {
         .mockReturnValueOnce(firstTab as unknown as Window)
         .mockReturnValueOnce(secondTab as unknown as Window);
       show();
+      const status = screen.getByRole("status");
       fireEvent.click(screen.getByRole("button", { name: messages.ar.pdf }));
       await act(async () => first.reject(new ApiError(code)));
       expect(await screen.findByRole("alert")).toHaveTextContent(messages.ar[code]);
+      expect(screen.getByRole("status")).toBe(status);
+      expect(status).toHaveTextContent("");
+      expect(status.className).toBe("text-sm text-muted-foreground");
+      const retryButton = screen.getByRole("button", { name: messages.ar.retry });
+      expect(retryButton).toBeEnabled();
+      expect(retryButton).toHaveAttribute("aria-busy", "false");
+      expect(retryButton).not.toHaveAttribute("aria-describedby");
       expect(firstTab.close).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole("button", { name: "English" }));
       expect(screen.getByRole("alert")).toHaveTextContent(messages.en[code]);
@@ -138,6 +159,8 @@ describe("invoice PDF feedback", () => {
       await waitFor(() => expect(secondTab.location.href).toBe("blob:synthetic-pdf"));
       expect(firstTab.location.href).toBe("");
       expect(secondTab.close).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: messages.en.pdf })).toBeEnabled();
+      expect(screen.getByRole("status")).toHaveTextContent("");
     },
   );
 

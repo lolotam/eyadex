@@ -26,7 +26,13 @@ afterEach(cleanup);
 describe("the invoice PDF button on phones and screen readers", () => {
   it("the status region is there before the click, so 'Preparing' is announced", () => {
     show();
-    expect(screen.getByRole("status")).toHaveTextContent("");
+    const status = screen.getByRole("status");
+    const button = screen.getByRole("button");
+    expect(status).toHaveTextContent("");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute("aria-busy", "false");
+    expect(button).not.toHaveAttribute("aria-describedby");
   });
 
   it("is one item of the page's action row and takes no room beside the button at rest", () => {
@@ -42,6 +48,8 @@ describe("the invoice PDF button on phones and screen readers", () => {
 
   it("the button is at least 44px tall below the sm breakpoint only", () => {
     show();
-    expect(screen.getByRole("button").className).toContain("max-sm:min-h-11");
+    const button = screen.getByRole("button");
+    expect(button.classList.contains("max-sm:min-h-11")).toBe(true);
+    expect(button.classList.contains("min-h-11")).toBe(false);
   });
 });
