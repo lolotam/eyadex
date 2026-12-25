@@ -112,7 +112,7 @@ describe("pdf-ledger-proof.py portability", () => {
     );
     expect(r.status).not.toBe(0);
     expect(r.stderr).not.toContain(GUARD_MESSAGE);
-    expect(r.stderr).toMatch(/FileNotFoundError|docker/);
+    expect(r.stderr).toContain("FileNotFoundError");
   });
 
   it("creates the missing output directory and writes empty evidence JSON", () => {

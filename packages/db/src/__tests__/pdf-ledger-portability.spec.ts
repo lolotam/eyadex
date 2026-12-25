@@ -127,6 +127,8 @@ describe("pdf-ledger-catalog.mjs portability", () => {
     );
     const r = runCatalog(copy, cleanEnv({ ...validC, ...validDb, PATH: noDockerPath() }));
     expect(r.status).toBe(1);
+    expect(r.stdout).toContain("PASS: a deliberate mismatch");
+    expect(r.stderr).toContain("table mirrors that differ from the live catalog");
     expect(r.stderr).toContain("triggers");
   });
 });

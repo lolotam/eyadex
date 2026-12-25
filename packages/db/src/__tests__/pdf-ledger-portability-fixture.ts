@@ -96,7 +96,14 @@ export function runPython(
   env: NodeJS.ProcessEnv,
   cwd = proofDir,
 ) {
-  return spawnSync(requirePython(pythonBin), ["-c", code], { cwd, env, encoding: "utf8" });
+  const result = spawnSync(requirePython(pythonBin), ["-c", code], { cwd, env, encoding: "utf8" });
+  // On Windows, CPython's sys.stderr text stream translates LF to CRLF while spawnSync decodes the
+  // pipe verbatim, so normalize here once instead of at every multi-line stderr assertion.
+  return {
+    ...result,
+    stderr:
+      typeof result.stderr === "string" ? result.stderr.replaceAll("\r\n", "\n") : result.stderr,
+  };
 }
 
 export function loadProofSnippet(body: string): string {
