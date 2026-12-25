@@ -13,8 +13,13 @@ const state = vi.hoisted(() => ({
   voided: [] as number[],
   pdfFails: false,
 }));
+// The stand-in link keeps the class the page gives it: the tap-target test reads it off the element.
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children }: { children: React.ReactNode }) => <a href="#invoices">{children}</a>,
+  Link: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <a href="#invoices" className={className}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock("@/shared/api/api-provider", () => ({
   useApi: () => ({
@@ -111,6 +116,24 @@ describe("the invoice page's actions", () => {
     expect(screen.queryByRole("button", { name: "تعديل" })).toBeNull();
     expect(screen.queryByRole("button", { name: "إلغاء الفاتورة" })).toBeNull();
     expect(screen.getByRole("button", { name: "إرسال" })).toBeTruthy();
+  });
+});
+
+// Card 1(b): the header actions were 32px tall on phones. Each keeps a 44px floor below the sm
+// breakpoint only, so a bare min-h-11 (which would also raise the desktop buttons) fails here.
+describe("the header's tap targets on phones", () => {
+  it("keeps the back link, send, edit and void at least 44px tall below the sm breakpoint", () => {
+    show(OWN);
+    const targets = [
+      screen.getByRole("link", { name: "الفواتير" }),
+      screen.getByRole("button", { name: "إرسال" }),
+      screen.getByRole("button", { name: "تعديل" }),
+      screen.getByRole("button", { name: "إلغاء الفاتورة" }),
+    ];
+    for (const target of targets) {
+      expect(target.className).toContain("max-sm:min-h-11");
+      expect(target.className).not.toMatch(/(^|\s)min-h-11(\s|$)/);
+    }
   });
 });
 
