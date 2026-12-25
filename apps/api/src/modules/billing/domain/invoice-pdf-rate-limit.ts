@@ -1,0 +1,45 @@
+/** بُعد واحد بيتعدّ لطلب على مسار PDF الفاتورة؛ نفس شكل اللي limiter العيادة المشترك بياخده. */
+export interface InvoicePdfLimitRule {
+  readonly route: string;
+  readonly dimension: string;
+  readonly value: string;
+  readonly limit: { readonly max: number; readonly windowMs: number };
+}
+
+/**
+ * حدود مسار الحالة (خطة P5 §4): حدود هندسية مقترحة لازم تتقاس قبل التفعيل. النافذة ثابتة 60 ثانية.
+ */
+const STATUS_WINDOW_MS = 60_000;
+const STATUS_PER_USER = 60;
+const STATUS_PER_CLINIC = 600;
+
+const STATUS_ROUTE = "invoice-pdf-status";
+
+/**
+ * بُعدا العدّ لمسار الحالة بالترتيب: المستخدم جوه عيادته الأول، وبعده العيادة. الترتيب مقصود، لأن
+ * الـ limiter بيقف عند أول بُعد عدّى حدّه ومابيعدّش اللي بعده، فالمستخدم المحظور ماياكلش نصيب
+ * عيادته. القيم معرّفات موثوقة من الجلسة بس، والـ limiter بيخزن HMAC لكل قيمة فمفيش مفتاح شايل
+ * رقم خام، ومفيش بُعد للفاتورة ولا لمفتاح.
+ *
+ * @param ids العيادة والمستخدم الموثوقان
+ * @returns البُعدين بالترتيب
+ */
+export function invoicePdfStatusLimitRules(ids: {
+  readonly clinicId: string;
+  readonly userId: string;
+}): readonly InvoicePdfLimitRule[] {
+  return [
+    {
+      route: STATUS_ROUTE,
+      dimension: "user",
+      value: `${ids.clinicId}:${ids.userId}`,
+      limit: { max: STATUS_PER_USER, windowMs: STATUS_WINDOW_MS },
+    },
+    {
+      route: STATUS_ROUTE,
+      dimension: "clinic",
+      value: ids.clinicId,
+      limit: { max: STATUS_PER_CLINIC, windowMs: STATUS_WINDOW_MS },
+    },
+  ];
+}

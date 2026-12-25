@@ -26,4 +26,19 @@ export interface PdfHeaderRevisions {
     clinicId: string,
     branchId: string,
   ): Promise<{ clinic: string; branch: string } | null>;
+
+  /**
+   * بيقرأ المراجعتان من غير أي قفل: لقراءة الحالة اللي بترشح بس ومابتسلمش حاجة (ADR-0044 §7)،
+   * عشان الاستطلاع ماتقفش ورا الدفع ولا التعديل ولا كتابة الإعدادات.
+   *
+   * @param tx معاملة العيادة
+   * @param clinicId العيادة الموثوقة
+   * @param branchId فرع الفاتورة
+   * @returns المراجعتان أو `null`
+   */
+  peek(
+    tx: Tx,
+    clinicId: string,
+    branchId: string,
+  ): Promise<{ clinic: string; branch: string } | null>;
 }
