@@ -102,6 +102,9 @@ const setup = (fault: SourceFault = {}) => {
       calls.push("patientRevision");
       return "patientRev" in fault ? (fault.patientRev ?? null) : "3";
     }),
+    lockShared: vi.fn(async () => {
+      throw new Error("submit must read the patient revision with read(), not lockShared()");
+    }),
   };
   const headerRevisions: PdfHeaderRevisions = {
     read: vi.fn(async () => {
