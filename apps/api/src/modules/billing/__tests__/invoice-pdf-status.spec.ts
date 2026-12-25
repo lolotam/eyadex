@@ -105,6 +105,7 @@ const setup = (
       calls.push("patientRevision");
       return options.patientRev === undefined ? "5" : options.patientRev;
     }),
+    lockShared: vi.fn(() => Promise.reject(new Error("no lock"))),
   };
   const headerRevisions: PdfHeaderRevisions = {
     read: vi.fn(async () => {
@@ -145,7 +146,6 @@ const apiCode = async (p: Promise<unknown>) => {
     throw error;
   }
 };
-
 describe("InvoicePdfStatusReads orchestration with fakes (P1)", () => {
   it("reads unlocked revisions, builds the trusted generation, and rechecks access after state", async () => {
     const s = setup();

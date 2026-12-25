@@ -123,6 +123,9 @@ export function apiModule(
               deps.receiptPdf,
               deps.invoicePdfStatus,
               deps.invoicePdfRequest,
+              deps.invoicePdfDownload,
+              // The private download's one fixed alert goes through the app's sanitising logger.
+              logger,
             ),
             whatsappModule(deps),
             ClinicAuditModule,
@@ -240,7 +243,7 @@ export async function startApi(
   // The attachment upload is the only multipart route; every other route keeps refusing the type.
   await registerAttachmentUploads(app.getHttpAdapter().getInstance());
   registerLogoUploads(app.getHttpAdapter().getInstance());
-  // A HEAD on the PDF status route is refused before any guard runs, on the route and off (ADR-0044).
+  // A HEAD on the PDF status and download routes is refused before any guard runs, on and off (ADR-0044).
   registerInvoicePdfStatusHeadRefusal(app.getHttpAdapter().getInstance());
   whatsappHooks(app.getHttpAdapter().getInstance());
   // A route without exactly one access declaration fails the boot, not just its requests (RBAC-04).

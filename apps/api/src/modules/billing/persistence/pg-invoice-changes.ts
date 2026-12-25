@@ -26,13 +26,34 @@ export async function invoiceOwner(
   return row === undefined ? null : { patientId: row.patient_id, branchId: row.branch_id };
 }
 
-/** The invoice head as the status hint reads it: columns that exist before the PDF ledger (0077). */
+/** The invoice head the PDF routes read: owner, status, version and the number naming the file. */
 export interface InvoiceHead {
   readonly patientId: string;
   readonly branchId: string;
   readonly status: Invoice["status"];
   readonly version: number;
+  /** `invoices.number`, for the delivered file's name; the head is read once, never again for it. */
+  readonly number: string;
 }
+
+interface HeadRow {
+  patient_id: string;
+  branch_id: string;
+  status: Invoice["status"];
+  version: number;
+  number: string;
+}
+
+const headOf = (row: HeadRow | undefined): InvoiceHead | null =>
+  row === undefined
+    ? null
+    : {
+        patientId: row.patient_id,
+        branchId: row.branch_id,
+        status: row.status,
+        version: row.version,
+        number: row.number,
+      };
 
 /**
  * The same head as `shareInvoice`, without the lock: a status poll is a hint that delivers nothing,
@@ -43,56 +64,27 @@ export async function readInvoiceHead(
   clinicId: string,
   id: string,
 ): Promise<InvoiceHead | null> {
-  const [row] = await tx.execute<{
-    patient_id: string;
-    branch_id: string;
-    status: Invoice["status"];
-    version: number;
-  }>(
-    sql`SELECT patient_id, branch_id, status, version FROM invoices
+  const [row] = await tx.execute<HeadRow>(
+    sql`SELECT patient_id, branch_id, status, version, number FROM invoices
         WHERE clinic_id = ${clinicId} AND id = ${id}`,
   );
-  return row === undefined
-    ? null
-    : {
-        patientId: row.patient_id,
-        branchId: row.branch_id,
-        status: row.status,
-        version: row.version,
-      };
+  return headOf(row);
 }
 
 /**
- * The invoice row locked FOR SHARE for a send (spec §8 rule 15): a void running now finishes first, so a
- * void invoice is never queued.
+ * The invoice row locked FOR SHARE for a send or a delivery (spec §8 rule 15): a void running now
+ * finishes first, so a void invoice is never queued.
  */
 export async function shareInvoice(
   tx: Tx,
   clinicId: string,
   id: string,
-): Promise<{
-  patientId: string;
-  branchId: string;
-  status: Invoice["status"];
-  version: number;
-} | null> {
-  const [row] = await tx.execute<{
-    patient_id: string;
-    branch_id: string;
-    status: Invoice["status"];
-    version: number;
-  }>(
-    sql`SELECT patient_id, branch_id, status, version FROM invoices
+): Promise<InvoiceHead | null> {
+  const [row] = await tx.execute<HeadRow>(
+    sql`SELECT patient_id, branch_id, status, version, number FROM invoices
         WHERE clinic_id = ${clinicId} AND id = ${id} FOR SHARE`,
   );
-  return row === undefined
-    ? null
-    : {
-        patientId: row.patient_id,
-        branchId: row.branch_id,
-        status: row.status,
-        version: row.version,
-      };
+  return headOf(row);
 }
 
 /** The invoice row locked FOR UPDATE; its status and version are judged only after this. */

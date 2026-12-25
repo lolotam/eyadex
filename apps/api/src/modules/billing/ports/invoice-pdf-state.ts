@@ -55,6 +55,70 @@ export interface PdfStateFacts {
   readonly evidence: PdfReadyEvidence | null;
 }
 
+/**
+ * الحزمة المنشورة لشغل `ready` واحد: الشغل والأثر ومحاولة الرفع ومفتاح التخزين وطول الـ PDF الصريح
+ * وموعد انتهائه. كل قيمة جاية من نفس صف السجل اللي حكم بالأعلام الأحد عشر، ومفيش جزء منها جاي من
+ * العميل؛ و`fence` نص عشري و`expiresAt` نص UTC بدقة الميكروثانية، فمفيش رقم كبير ولا تاريخ بيدور
+ * على JavaScript.
+ */
+export type PdfBundle = Readonly<{
+  jobId: string;
+  attempt: number;
+  fence: string;
+  uploadId: string;
+  artifactId: string;
+  storageKey: string;
+  cipherKeyVersion: number;
+  byteLength: number;
+  expiresAt: string;
+}>;
+
+/** الجيل وحزمته ومالكه: اللي القرار الأول بيمسكه، وكل قراءة بعده بتتقارن بيه بالظبط (ADR-0044 §6). */
+export type PdfCandidate = PdfGeneration &
+  PdfBundle &
+  Readonly<{
+    patientId: string;
+    branchId: string;
+    number: string;
+    status: string;
+  }>;
+
+/** حالة الجيل للـ use case بتاع التسليم: قراءة الحزمة، وقفلها، والتحقق إنها لسه حية. */
+export interface InvoicePdfDownloadState extends InvoicePdfStateReader {
+  /**
+   * بيقرأ الحالة والحزمة في جملة واحدة من غير قفل: نفس اختيار وقائمة `read` بالظبط، والحزمة بترجع
+   * لشغل `ready` حي بدليل كامل بس، من الشغل المختار نفسه، وإلا `null`.
+   *
+   * @param tx معاملة العيادة
+   * @param generation الجيل المطلوب
+   * @returns حقول الحالة، والحزمة أو `null`
+   */
+  readBundle(
+    tx: Tx,
+    generation: PdfGeneration,
+  ): Promise<{ readonly facts: PdfStateFacts; readonly bundle: PdfBundle | null }>;
+
+  /**
+   * بيقفل صفوف الحزمة الأصلية بالترتيب (`FOR SHARE`): الشغل، ثم محاولة الرفع، ثم الأثر، كل واحد في
+   * جملة لوحده ومعرّفاته بالظبط. الحالة والوقت مابيتحكمش هنا؛ أول صف ناقص بيوقف القفل وبرجّع `false`.
+   *
+   * @param tx معاملة العيادة
+   * @param candidate المرشّح الأصلي اللي القرار الأول احتفظ بيه
+   * @returns صح لو التلاتة اتقفلوا، و`false` لو أي صف فيهم مش موجود
+   */
+  lockBundle(tx: Tx, candidate: PdfCandidate): Promise<boolean>;
+
+  /**
+   * بيقرأ الشغل والأثر المقفولين بمعرّفاتهم بالظبط، ويتأكد إن موعديهم الاتنين بيساووا موعد المرشّح
+   * الأصلي ولسه في المستقبل بساعة قاعدة البيانات؛ مابيقارنش بتاريخ JavaScript.
+   *
+   * @param tx معاملة العيادة
+   * @param candidate المرشّح الأصلي
+   * @returns صح لو الحزمة لسه حية وموعدها في المستقبل
+   */
+  stillLive(tx: Tx, candidate: PdfCandidate): Promise<boolean>;
+}
+
 /** قراءة حالة جيل واحد من سجل مهام الـ PDF. */
 export interface InvoicePdfStateReader {
   /**
