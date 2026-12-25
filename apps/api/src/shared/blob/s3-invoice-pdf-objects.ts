@@ -2,6 +2,7 @@ import {
   GetBucketVersioningCommand,
   GetObjectCommand,
   S3Client,
+  type GetBucketVersioningCommandOutput,
   type GetObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { ConfigurationError } from "@eyadex/observability";
@@ -47,12 +48,29 @@ const isStoredLength = (value: unknown): value is number =>
  * @returns التدفق الوسيط وطول الكائن المختوم
  * @throws Error لو الجسم مش تدفق ثنائي أو الطول مش مقبول أو النداء أُجهض وقت التسليم
  */
-function handOver(response: GetObjectCommandOutput, signal: AbortSignal): InvoicePdfObjectSource {
-  const body = response.Body;
-  const storedLength = response.ContentLength;
-  if (!(body instanceof Readable) || !isStoredLength(storedLength)) {
+/** تدفق ثنائي بس: الوضع النصّي (objectMode أو encoding) بيدخّل في القارئ قيم مش بايتات. */
+const isBinary = (body: Readable): boolean =>
+  !body.readableObjectMode && body.readableEncoding === null;
+
+/**
+ * بيقفل جسم مش هيتسلّم: مستمع فاضي قبل القفل، لأن خطأ المقسّم أثناء القفل من غير مستمع بيضرب
+ * العملية.
+ */
+const discard = (body: unknown): void => {
+  if (!(body instanceof Readable)) return;
+  body.on("error", () => undefined);
+  body.destroy();
+};
+
+function handOver(
+  response: GetObjectCommandOutput | undefined,
+  signal: AbortSignal,
+): InvoicePdfObjectSource {
+  const body = response?.Body;
+  const storedLength = response?.ContentLength;
+  if (!(body instanceof Readable) || !isBinary(body) || !isStoredLength(storedLength)) {
     // الجسم المرفوض بيتقفل هنا: تدفق من غير قارئ بيفضل ماسك الاتصال ومساحته.
-    if (body instanceof Readable) body.destroy();
+    discard(body);
     throw unavailable();
   }
   const safe = new PassThrough({ highWaterMark: 65_536 });
@@ -97,6 +115,8 @@ export class S3InvoicePdfObjects {
   readonly #client: S3Client;
   readonly #bucket: string;
   #closed = false;
+  /** الفحوص الشغّالة: القفل بيقطعها كلها، وكل فحص بيشيل نفسه لما يخلص. */
+  readonly #probes = new Set<AbortController>();
 
   constructor(options: InvoicePdfReadOptions) {
     this.#bucket = options.bucket;
@@ -119,32 +139,56 @@ export class S3InvoicePdfObjects {
    * سقف 30 ثانية قاسي: الاتصال بيتقطع، نجاح بيتأخر بعد السقف مش بيتفتح، ورفض متأخر بيتشاف فما
    * بيضربش العملية، والمؤقّت بيتشال. الفحص ده بيانات مخزّن مش إثبات لحق الـ `GET`.
    *
+   * إشارة الإيقاف بتقطع الفحص الشغّال زي السقف، وقفل العميل بيعمل مثلها: رد بيوصل بعد أي حد منهم
+   * مش نجاح، والإقلاع اللي اتوقف عمره ما بيسمع "المخزن ثابت".
+   *
+   * @param signal إشارة إيقاف الإقلاع (اختيارية)
    * @returns وعد بيقف لما المخزن يثبت
-   * @throws ConfigurationError لو المخزن مفعّل عليه الـ versioning أو الفحص فشل أو العميل اتقفل
+   * @throws ConfigurationError لو المخزن مفعّل عليه الـ versioning أو الفحص فُصل أو العميل اتقفل
    */
-  async verifyBucket(): Promise<void> {
-    if (this.#closed) throw bucketRefused();
+  async verifyBucket(signal?: AbortSignal): Promise<void> {
+    if (this.#closed || signal?.aborted) throw bucketRefused();
     const control = new AbortController();
+    this.#probes.add(control);
     let timer: NodeJS.Timeout | undefined;
+    // السباق بين الرد والسقف والقطع: اللي يخلص الأول بيقفل النتيجة، وكلهم عندهم متابع فرفض متأخر
+    // مش بيتساب من غير متابع.
+    const cut = new Promise<never>((_resolve, reject) => {
+      control.signal.addEventListener(
+        "abort",
+        () => reject(new Error("invoice_pdf_bucket_probe_cut")),
+        { once: true },
+      );
+    });
     const cap = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        control.abort();
         reject(new Error("invoice_pdf_bucket_probe_timeout"));
+        control.abort();
       }, PROBE_TIMEOUT_MS);
     });
+    const stop = (): void => control.abort();
+    signal?.addEventListener("abort", stop, { once: true });
     try {
-      // سباق: اللي يخلص الأول بيقفل النتيجة، واتنينهم عندهم مستمع فرفض متأخر مش بيتساب من غير متابع.
-      const result = await Promise.race([
+      const result: GetBucketVersioningCommandOutput | undefined = await Promise.race([
         this.#client.send(new GetBucketVersioningCommand({ Bucket: this.#bucket }), {
           abortSignal: control.signal,
         }),
         cap,
+        cut,
       ]);
-      if (result.Status !== undefined) throw new Error("invoice_pdf_bucket_versioned");
+      // النجاح المتأخر بعد القطع مرفوض حتى لو السباق خلص قبل ما سببه يوصل.
+      if (this.#closed || signal?.aborted || control.signal.aborted) {
+        throw new Error("invoice_pdf_bucket_probe_cut");
+      }
+      if (result === undefined || result.Status !== undefined) {
+        throw new Error("invoice_pdf_bucket_versioned");
+      }
     } catch {
       throw bucketRefused();
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      this.#probes.delete(control);
     }
   }
 
@@ -158,7 +202,7 @@ export class S3InvoicePdfObjects {
   async get(key: string, signal: AbortSignal): Promise<InvoicePdfObjectSource> {
     // الفحص قبل أي اتصال: مفتاح غلط أو نداء أُجهض أو عميل اتقفل ما بيتبعتش خالص.
     if (this.#closed || signal.aborted || !STORAGE_KEY.test(key)) throw unavailable();
-    let response: GetObjectCommandOutput;
+    let response: GetObjectCommandOutput | undefined;
     try {
       response = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: key }), {
         abortSignal: signal,
@@ -166,15 +210,23 @@ export class S3InvoicePdfObjects {
     } catch {
       throw unavailable();
     }
+    // العميل اتقفل وقت النداء: الرد المتأخر مش بيتسلّم، وجسمه بيتقفل هنا.
+    if (this.#closed) {
+      discard(response?.Body);
+      throw unavailable();
+    }
     return handOver(response, signal);
   }
 
   /**
-   * بيقفل العميل مرة واحدة؛ أي نداء تاني عليه ما بيفعل حاجة. طلب شغّال بيتقطع.
+   * بيقفل العميل مرة واحدة؛ أي نداء تاني عليه ما بيفعل حاجة. طلب شغّال بيتقطع، وفحص شغّال
+   * بيرفض بدل ما يفضل مستني.
    */
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    for (const control of this.#probes) control.abort();
+    this.#probes.clear();
     this.#client.destroy();
   }
 }

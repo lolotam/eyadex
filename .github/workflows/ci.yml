@@ -191,9 +191,11 @@ jobs:
       # network, a read-only root and no capabilities.
       - name: Load the compiled PDF catalogue subpath
         run: |
+          script="$(cat docker/tests/pdf-catalog-subpath.mjs)"
+          test -n "$script"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             -w /app eyadex-api:ci /usr/local/bin/node --conditions=eyadex-runtime --input-type=module \
-            --eval "$(cat docker/tests/pdf-catalog-subpath.mjs)"
+            --eval "$script"
       # No network, a read-only root and no capabilities for the in-image run; the script also refuses a
       # non-amd64 toolchain.
       - name: Verify the packaged PDF toolchain
@@ -233,9 +235,11 @@ jobs:
       # Same check as api-image: the worker's facade imports the catalogue through the same subpath.
       - name: Load the compiled PDF catalogue subpath
         run: |
+          script="$(cat docker/tests/pdf-catalog-subpath.mjs)"
+          test -n "$script"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             -w /app eyadex-worker:ci /usr/local/bin/node --conditions=eyadex-runtime --input-type=module \
-            --eval "$(cat docker/tests/pdf-catalog-subpath.mjs)"
+            --eval "$script"
       # No network, a read-only root and no capabilities for the in-image run; the script also refuses a
       # non-amd64 toolchain.
       - name: Verify the packaged PDF toolchain
