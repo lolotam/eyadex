@@ -41,8 +41,9 @@ describe("PgPdfExpiryStore ordering tie-break (A9)", () => {
     // reversing the whole batch under an invoice_pdf_artifacts_pkey Index Scan plan.
     // Non-HOT updates keep their dead line pointers until VACUUM cleans the indexes and updates
     // the free space map (PostgreSQL 18 docs: VACUUM INDEX_CLEANUP, §27.4.5, §66.7); with eight
-    // rows, an autovacuum freeing an older slot can move a row earlier without reversing all eight,
-    // while job_id and invoice_pdf_current_generation orders stay reversed too.
+    // rows, an autovacuum freeing an older slot can let a later row land earlier (a full reversal
+    // would take seven consecutive downward jumps), while job_id and invoice_pdf_current_generation
+    // orders stay reversed too.
     for (const [index, artifactId] of tiedIdsDesc.entries()) {
       seedReadyBundles(world, [
         {
