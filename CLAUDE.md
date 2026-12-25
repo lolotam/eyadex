@@ -44,7 +44,7 @@
 >   it merges; the mock adapter stays (owner decision, EY-1.3 item 5). Steps are in the loop skill.
 > - **V1.9 (2026-11-19)** — §2.2 adds the delivery tiers (Light/Medium/Heavy, owner rule PP-195).
 > - **V1.10 (2026-12-08)** — §4: plan files (`docs/superpowers/plans/**`, `.lovable/plan/**`) are exempt from the 300-line cap (owner decision).
-> - **V1.11 (2026-12-25)** — §1 and §3 list `packages/invoice-pdf`, which existed since the model extraction (#194).
+> - **V1.11 (2026-12-25)** — §1 and §3 list `packages/invoice-pdf`, which existed since the model extraction (#174; the follow-up notes are #194).
 
 ## 0.1 Talking to the owner (binding, owner rule 2026-10-13)
 

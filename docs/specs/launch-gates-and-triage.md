@@ -36,8 +36,8 @@ The acceptance checklists are in [launch-acceptance-checklists.md](launch-accept
   each pool and answers 503 when one is down; the outbox's `attempts`, `failed_at` and `last_error`
   columns; the worker's "failed" log events.
 - What does not exist: no error tracker, metric or alert integration in code or configuration, and
-  no document that defines "error monitoring" (roadmap:165). `LOG_LEVEL` is read by both processes
-  but is not listed in `.env.example`.
+  no document that defines "error monitoring" (roadmap:165). `LOG_LEVEL` is read by both processes;
+  it is listed in `.env.example` (it was not when this record was prepared).
 - Proposed minimum, each line the owner's decision: an external check of both hosts' health
   endpoints that alerts the owner; the worker's readiness read after every deploy and daily; a
   daily read-only count of outbox rows failed in the last 24 hours; and, only if wanted, an error
@@ -50,12 +50,19 @@ The acceptance checklists are in [launch-acceptance-checklists.md](launch-accept
   and patient notifications by email and WhatsApp. Finance exports send nothing.
 - Recorded: staging is designed to send real email through Resend; no real delivery of an email or
   a WhatsApp message is recorded as verified. The runbook's secrets table names no WhatsApp
-  provider variable, although `.env.example` does. The WhatsApp journey step needs a second phone
+  provider variable; it says so now and points to `.env.example`, which names them. No staging
+  deployment of a provider is recorded. The WhatsApp journey step needs a second phone
   held by the owner.
 - Proof procedure on staging, synthetic recipients only: create a synthetic clinic and receive the
   first-admin mail (runbook §9 item 4); run the clinic's mail-provider test send; schedule and
   receive one appointment reminder; send one WhatsApp message with the second phone. Record event
   ids, providers and statuses only; never a message body or a phone number.
+
+- Inside an API or worker container, any `node` command that loads the application passes
+  `--conditions=eyadex-runtime`, as the image `CMD`, the `start` scripts and CI do. Without it
+  `@eyadex/invoice-pdf` resolves to its TypeScript sources, which the image does not carry, and the
+  process fails with `ERR_MODULE_NOT_FOUND` (#236, note 1). The runbook's one such command,
+  `node --conditions=eyadex-runtime dist/bootstrap-platform-account.js`, passes it.
 
 ### 1.4 Deployment record
 
