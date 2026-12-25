@@ -2,6 +2,8 @@ export const enReportExportErrors = {
   report_range_too_long: "The requested period is longer than allowed.",
   export_busy: "Exports are busy; try again shortly.",
   export_amount_too_large: "The amount is too large for a CSV file; export an XLSX instead.",
+  pdf_pending: "The PDF is being prepared; try again shortly.",
+  pdf_request_required: "Request a new PDF for this invoice.",
 };
 
 // Finance F1 screen strings (prices, finance settings, invoices, platform finance).
