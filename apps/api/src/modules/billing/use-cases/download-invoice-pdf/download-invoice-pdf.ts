@@ -200,9 +200,11 @@ export class DownloadInvoicePdf implements InvoicePdfDownload {
     pdf: Buffer,
     signal: AbortSignal,
   ): Promise<string> {
-    const auditId = this.ids.newId();
-    let inserted = false;
+    let insertedId: string | undefined;
     try {
+      // Inside the try: a generator that throws is then a failed commit like any other, with the bytes
+      // zeroed and the same sanitized answer, not a raw error past the cleanup.
+      const auditId = this.ids.newId();
       const locked = await this.deps.db.withTenant(actor.clinicId, async (tx) => {
         const delivery = await this.decision.lock(
           tx,
@@ -224,7 +226,7 @@ export class DownloadInvoicePdf implements InvoicePdfDownload {
           after: null,
           createdAt: this.clock.now(),
         });
-        inserted = true;
+        insertedId = auditId;
         return delivery;
       });
       // Still connected: a disconnect after this point may leave one row without a receipt.
@@ -234,7 +236,7 @@ export class DownloadInvoicePdf implements InvoicePdfDownload {
       pdf.fill(0);
       if (error instanceof ApiError) throw error;
       // Once the body finished, the commit's fate is unknown: the row is asked, never assumed rolled back.
-      if (inserted) await this.reconcile(actor.clinicId, auditId);
+      if (insertedId !== undefined) await this.reconcile(actor.clinicId, insertedId);
       throw new ApiError("unknown");
     }
   }
