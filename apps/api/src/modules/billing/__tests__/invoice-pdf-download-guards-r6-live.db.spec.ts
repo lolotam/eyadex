@@ -7,6 +7,7 @@ import { closeHarness, type Harness } from "../../identity/auth/__tests__/auth-h
 import { customRole, memberOn } from "../../identity/__tests__/user-fixtures.ts";
 import { AUTHORIZATION_INVALIDATOR, type AuthorizationInvalidator } from "../../identity/index.ts";
 import { patientIn } from "../../medical/__tests__/medical-fixtures.ts";
+import { judgePdfBundle } from "../domain/invoice-pdf-download.ts";
 import { pdfBundleStillLive } from "../persistence/pg-invoice-pdf-bundle.ts";
 import { PgInvoicePdfState } from "../persistence/pg-invoice-pdf-state.ts";
 import type { PdfCandidate } from "../ports/invoice-pdf-state.ts";
@@ -170,11 +171,11 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
     ],
     [
       "409 pdf_request_required",
-      "invoice_pdf_artifacts",
+      "invoice_pdf_jobs",
       async (tx: { unsafe: (s: string, p?: unknown[]) => Promise<unknown> }, c: PdfCandidate) => {
         await tx.unsafe(
-          "UPDATE invoice_pdf_artifacts SET state = 'expired' WHERE clinic_id = $1 AND id = $2",
-          [C.clinicId, c.artifactId],
+          "UPDATE invoice_pdf_jobs SET status = 'expired', ready_until = NULL WHERE clinic_id = $1 AND id = $2",
+          [C.clinicId, c.jobId],
         );
       },
       async (): Promise<void> => undefined,
@@ -212,7 +213,7 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
           if (lockTable === "invoices") {
             await tx`SELECT id FROM invoices WHERE clinic_id = ${C.clinicId} AND id = ${invoice.id} FOR UPDATE`;
           } else {
-            await tx`SELECT id FROM invoice_pdf_artifacts WHERE clinic_id = ${C.clinicId} AND id = ${c.artifactId} FOR UPDATE`;
+            await tx`SELECT id FROM invoice_pdf_jobs WHERE clinic_id = ${C.clinicId} AND id = ${c.jobId} FOR UPDATE`;
           }
           locked.resolve(p!.pid);
           await release.promise;
@@ -238,4 +239,15 @@ describe("Guards 6b, 7, 8 (DB): pdfBundleStillLive and revocation beating provis
       }
     },
   );
+
+  it("8 (DB): ending the job like the ledger does yields 409 pdf_request_required under the lock", async () => {
+    const c = await seedCandidate();
+    await h.owner`UPDATE invoice_pdf_jobs SET status = 'expired', ready_until = NULL
+      WHERE clinic_id = ${C.clinicId} AND id = ${c.jobId}`;
+    const verdict = await db.withTenant(C.clinicId, async (tx) => {
+      const again = await new PgInvoicePdfState().readBundle(tx, c);
+      return judgePdfBundle(c, { ...c, bundle: again.bundle }, again.facts, again.bundle);
+    });
+    expect(verdict).toBe("pdf_request_required");
+  });
 });

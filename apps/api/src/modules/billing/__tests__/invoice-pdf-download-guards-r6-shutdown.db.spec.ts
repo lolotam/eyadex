@@ -45,10 +45,14 @@ afterAll(async () => {
 describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database closes", () => {
   it("aborts in-flight object read and settles before db closes on SIGTERM", async () => {
     const events: string[] = [];
+    let abortedSeen = false;
+    let rereadsOpenedAfterDrain = 0;
+    let rereadsActiveAfterDrain = 0;
     const entered = createDeferred<void>();
     const gate = createDeferred<void>();
     const store = createDownloadObjects(async (_key, signal) => {
       signal.addEventListener("abort", () => {
+        abortedSeen = true;
         events.push("aborted");
         gate.resolve();
       });
@@ -60,44 +64,71 @@ describe("Guard 1: DownloadInvoicePdf.onModuleDestroy drains before database clo
       { invoicePdfDownload: { rendererRevision: RENDERER, objects: store.objects } },
       { REDIS_URL },
     );
-    const inv = h.app.get<AuthorizationInvalidator>(AUTHORIZATION_INVALIDATOR);
-    const C = await financeClinic(h, inv);
-    await setPrefixes(h, C);
-    const p = await patientIn(h, C, C.branchD);
-    const invoice = await manualInvoice(h, C.admin.cookie, p, C.branchD);
-    const gen = await readGeneration(h.owner, RENDERER, {
-      clinicId: C.clinicId,
-      branchId: C.branchD,
-      patientId: p,
-      invoiceId: invoice.id,
-    });
-    await seedDownloadBundle(h.owner, {
-      clinicId: C.clinicId,
-      invoiceId: invoice.id,
-      version: gen.version,
-      revision: gen.revision,
-      byteLength: 512,
-    });
-
-    const db = h.app.get<Database>(DATABASE);
-    const origClose = db.close.bind(db);
-    (db as { close: () => Promise<void> }).close = async () => {
-      events.push("db_close");
-      return origClose();
-    };
-
-    const pending = downloadGet(h, downloadUrl(invoice.id), { cookie: C.admin.cookie }).then(
-      () => events.push("request_done"),
-      () => events.push("request_done"),
-    );
+    let closed = false;
     try {
+      const inv = h.app.get<AuthorizationInvalidator>(AUTHORIZATION_INVALIDATOR);
+      const C = await financeClinic(h, inv);
+      await setPrefixes(h, C);
+      const p = await patientIn(h, C, C.branchD);
+      const invoice = await manualInvoice(h, C.admin.cookie, p, C.branchD);
+      const gen = await readGeneration(h.owner, RENDERER, {
+        clinicId: C.clinicId,
+        branchId: C.branchD,
+        patientId: p,
+        invoiceId: invoice.id,
+      });
+      await seedDownloadBundle(h.owner, {
+        clinicId: C.clinicId,
+        invoiceId: invoice.id,
+        version: gen.version,
+        revision: gen.revision,
+        byteLength: 512,
+      });
+
+      const db = h.app.get<Database>(DATABASE);
+      const origWithTenant = db.withTenant.bind(db);
+      (db as { withTenant: typeof db.withTenant }).withTenant = (async (
+        clinicId: string,
+        fn: Parameters<typeof db.withTenant>[1],
+      ) => {
+        const afterAbort = abortedSeen;
+        if (afterAbort) {
+          rereadsOpenedAfterDrain += 1;
+          rereadsActiveAfterDrain += 1;
+          events.push("reread_started");
+        }
+        try {
+          return await origWithTenant(clinicId, fn);
+        } finally {
+          if (afterAbort) {
+            rereadsActiveAfterDrain -= 1;
+            events.push("reread_settled");
+          }
+        }
+      }) as typeof db.withTenant;
+      const origClose = db.close.bind(db);
+      (db as { close: () => Promise<void> }).close = async () => {
+        events.push("db_close");
+        return origClose();
+      };
+
+      const pending = downloadGet(h, downloadUrl(invoice.id), { cookie: C.admin.cookie }).then(
+        () => events.push("request_done"),
+        () => events.push("request_done"),
+      );
       await waitFor(entered.promise, "objects.get before SIGTERM");
       await waitFor(closeWith(h.app, "SIGTERM"), "SIGTERM shutdown");
+      closed = true;
       await waitFor(pending, "in-flight request completion");
       expect(events.indexOf("aborted")).toBeGreaterThanOrEqual(0);
-      expect(events.indexOf("db_close")).toBeGreaterThan(events.indexOf("aborted"));
+      expect(events.indexOf("reread_started")).toBeGreaterThan(events.indexOf("aborted"));
+      expect(events.indexOf("reread_settled")).toBeGreaterThan(events.indexOf("reread_started"));
+      expect(events.indexOf("db_close")).toBeGreaterThan(events.indexOf("reread_settled"));
+      expect(rereadsOpenedAfterDrain).toBeGreaterThanOrEqual(1);
+      expect(rereadsActiveAfterDrain).toBe(0);
     } finally {
       gate.resolve();
+      if (!closed) await closeWith(h.app, "SIGTERM").catch(() => undefined);
       await h.owner.end({ timeout: 2 });
     }
   });
