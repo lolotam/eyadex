@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 const DATABASE_NAME = /^[a-z][a-z0-9_]*$/;
-const SECTIONS = ["columns", "primaryKey", "foreignKeys", "indexes", "checks"];
 const COMPARATOR = new URL("./dist/schema-drift-shapes.js", import.meta.url);
 
 // No defaults: a guessed container or database could be a shared one. Every problem is reported at
@@ -54,7 +53,8 @@ function differences(mirror, actual) {
       });
       continue;
     }
-    const sections = SECTIONS.filter(
+    // Every key of either shape takes part, so a section later added to Shape cannot be skipped.
+    const sections = [...new Set([...Object.keys(expected), ...Object.keys(live)])].filter(
       (section) => !isDeepStrictEqual(expected[section], live[section]),
     );
     if (sections.length > 0) differing.push({ table, sections });

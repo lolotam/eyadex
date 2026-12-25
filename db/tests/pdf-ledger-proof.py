@@ -11,8 +11,10 @@ import uuid
 # The proofs insert rows and run the isolation SQL, so nothing about where they run is guessed: the caller
 # names a container, a database and an output directory, and `pdf` in the database name keeps the proofs
 # off the shared baseline database the other suites use. Checked once on import, before any docker call.
-DATABASE_NAME = re.compile(r'^[a-z][a-z0-9_]*$')
-CREATE_DATABASE = re.compile(r'CREATE DATABASE [a-z][a-z0-9_]*;?$', re.IGNORECASE)
+# `\A` and `\Z`, not `^` and `$`: Python's `$` also matches before a trailing newline, so a name
+# ending in one would pass both guards.
+DATABASE_NAME = re.compile(r'\A[a-z][a-z0-9_]*\Z')
+CREATE_DATABASE = re.compile(r'\ACREATE DATABASE [a-z][a-z0-9_]*;?\Z', re.IGNORECASE)
 
 
 def targets(environ):
