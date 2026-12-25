@@ -42,6 +42,9 @@
 >   keeps the mock. Follow-up to PR #81.
 > - **V1.7 (2026-10-18)** — §2.1 step 3: every slice is tried on staging against the real API before
 >   it merges; the mock adapter stays (owner decision, EY-1.3 item 5). Steps are in the loop skill.
+> - **V1.9 (2026-11-19)** — §2.2 adds the delivery tiers (Light/Medium/Heavy, owner rule PP-195).
+> - **V1.10 (2026-12-08)** — §4: plan files (`docs/superpowers/plans/**`, `.lovable/plan/**`) are exempt from the 300-line cap (owner decision).
+> - **V1.11 (2026-12-25)** — §1 and §3 list `packages/invoice-pdf`, which existed since the model extraction (#174; the follow-up notes are #194).
 
 ## 0.1 Talking to the owner (binding, owner rule 2026-10-13)
 
@@ -73,10 +76,10 @@ developer + AI agents.
 
 ## 1. Phases — know which one you are in
 
-| Phase       | Where                                    | What exists                                                                                                                                                                                                                                              |
-| ----------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (done)    | `apps/web`                               | the TanStack Start frontend against an in-memory mock adapter, Zod contracts in `packages/contracts`, the SQL baseline in `db/sql`                                                                                                                       |
-| **B (now)** | pnpm monorepo from the PosPay foundation | `apps/web` (Lovable's part, reviewed by agents), `apps/api` + `apps/worker` (NestJS on Fastify), `packages/*` (`auth`, `config`, `contracts`, `db`, `ids`, `observability`, `secrets`), `db/sql` + `db/migrate.sh` (PostgreSQL 18, forced RLS; ADR-0024) |
+| Phase       | Where                                    | What exists                                                                                                                                                                                                                                                             |
+| ----------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A (done)    | `apps/web`                               | the TanStack Start frontend against an in-memory mock adapter, Zod contracts in `packages/contracts`, the SQL baseline in `db/sql`                                                                                                                                      |
+| **B (now)** | pnpm monorepo from the PosPay foundation | `apps/web` (Lovable's part, reviewed by agents), `apps/api` + `apps/worker` (NestJS on Fastify), `packages/*` (`auth`, `config`, `contracts`, `db`, `ids`, `invoice-pdf`, `observability`, `secrets`), `db/sql` + `db/migrate.sh` (PostgreSQL 18, forced RLS; ADR-0024) |
 
 The web picks its data source at build time with `VITE_API_MODE`: the in-memory mock (the
 default; Lovable's preview and the tests) or the HTTP adapter against `apps/api`. Web hard limits,
@@ -100,16 +103,26 @@ never import an adapter, so switching between mock and HTTP requires no screen c
 1. **Lovable** implements on branch `lovable` (it syncs both ways with GitHub).
 2. The **orchestrator agent** reviews locally: typecheck, lint (0 errors), tests, node-server
    build, and real-Chrome checks in Arabic + English at 1440px and 390px for every persona.
-3. A PR `lovable → main` is opened. **CI** (`.github/workflows/ci.yml`), **Codex**
-   (`@codex review` after every new commit), MergePilot, CodeRabbit and Socket review it. The
-   orchestrator verifies every finding and fixes the blocking ones itself on `lovable` (at most 3
-   rounds per PR); non-blocking findings go to one follow-up PR after the merge. Before the
-   merge, the slice's head is deployed to staging and its screens are checked there against the
-   real API (docs-only and test-only PRs skip this); the mock adapter stays. The full loop,
-   with what counts as blocking, is `.claude/skills/eyadex-delivery-loop/SKILL.md`.
+3. For a Lovable slice, open the PR from `lovable` into `main`. Apply §2.2 and the
+   [project checks](docs/specs/delivery-tiers.md). Coordinate fixes with the original code and test authors.
+
 4. Merge with a **merge commit** (never squash or rebase pushed history — it breaks Lovable's
    sync), then fast-forward `lovable` to `main`.
 5. `main` auto-deploys to Dokploy (eyadex.com, app., platform.).
+
+### 2.2 Unified delivery pipeline v1.0
+
+Before starting or accepting a handoff, every manager, implementer, test author and reviewer
+must read the [project constitution](.specify/memory/constitution.md). Include its path and
+applicable constraints in delegated briefs. Reply to the owner in Arabic throughout, including
+progress, questions, decision cards and reports. Use English only for technical terms and
+exact identifiers.
+
+Read the [binding delivery policy](docs/delivery-pipeline.md) before starting. The manager selects and starts Light, Medium or Heavy automatically. Medium and Heavy require an independent test author and at most three shared Neon High and Codex Bot rounds. Further rounds need owner approval. P0/P1 block merge. Track safely deferred P2/P3 in GitHub.
+
+Managers may merge all tiers after green CI and required reviews, including existing automatic deployment on merge. Preserve local checks and holds. Manual deployments and production migrations need separate approval. This policy replaces earlier tier-selection, staffing, review-count and routine merge instructions.
+
+- **Plan summary after every merge** — «ما تم» / «الباقي» / «التوصية»; every report ends with «المطلوب منك»، «الخطوة الجاية اللي أنصح بيها»، «ملاحظة».
 
 ## 3. Repo layout (pnpm + Turborepo workspace — do not invent new top-level folders)
 
@@ -124,8 +137,9 @@ packages/observability/ pino options + the redaction list + the request context 
 packages/db/        the only path to PostgreSQL: withTenant/withNewTenant/withNoTenant (@eyadex/db)
 packages/auth/       Better Auth config + two-factor: the ONLY place sessions and passwords are handled (@eyadex/auth)
 packages/secrets/    the outbox seal, the field cipher and the civil ID blind index, ADR-0028 (@eyadex/secrets)
+packages/invoice-pdf/ the pure invoice PDF model and its explicit runtime subpath, ADR-0037 (@eyadex/invoice-pdf)
 db/sql/              SQL baseline applied to production; the only way to change a database (ADR-0024)
-docs/                PRD, ADRs, specs
+docs/                PRD, ADRs, specs, the owner-decisions log
 docker/              compose init scripts (postgres roles)
 .lovable/            Lovable project metadata + plan specs for the whole repo
 package.json         workspace root: turbo scripts, engines
@@ -150,6 +164,7 @@ Banned folder names anywhere: `utils/` · `helpers/` · `common/` · `misc/` · 
 ## 4. File & function size
 
 - Max **300 lines per file**, one React component per file.
+- Plan files are exempt (owner decision 2026-12-08): `docs/superpowers/plans/**` and `.lovable/plan/**` may be longer, because a plan split to fit the cap loses the order its steps are written in. Code, tests, SQL and specs are not exempt.
 - If a file would exceed the limit, split by responsibility, never by arbitrary line count.
 
 ### 4.1 Comments

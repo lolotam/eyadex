@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Invoice } from "@eyadex/contracts/finance";
 import { SUPPORTED_CURRENCIES } from "@eyadex/contracts/money";
-import { invoicePdfModel } from "../domain/invoice-pdf-model.ts";
+import { invoicePdfModel } from "../index.ts";
 
 const header = {
   clinicAr: "عيادة تجريبية",

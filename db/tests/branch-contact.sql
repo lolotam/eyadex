@@ -13,9 +13,13 @@ BEGIN
         AND is_nullable = 'YES' AND data_type = 'text') <> 2 THEN
     RAISE EXCEPTION 'BRANCH-CONTACT: address/phone missing or not nullable text';
   END IF;
+  -- Before 0077 every branch column is writable. Only the derived revision is read-only afterwards.
   IF NOT has_table_privilege('eyadex_app', 'branches', 'INSERT')
-     OR NOT has_table_privilege('eyadex_app', 'branches', 'UPDATE') THEN
-    RAISE EXCEPTION 'BRANCH-CONTACT: eyadex_app cannot write branches';
+     OR EXISTS (SELECT 1 FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='branches'
+         AND has_column_privilege('eyadex_app', 'public.branches', column_name, 'UPDATE')
+             IS DISTINCT FROM (column_name <> 'pdf_display_revision')) THEN
+    RAISE EXCEPTION 'BRANCH-CONTACT: unexpected eyadex_app write privileges on branches';
   END IF;
   IF has_table_privilege('eyadex_app', 'branches', 'DELETE') THEN
     RAISE EXCEPTION 'BRANCH-CONTACT: branches are hard-deletable';
