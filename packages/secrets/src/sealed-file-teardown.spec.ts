@@ -1,8 +1,19 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FieldCipher } from "./field-cipher.ts";
 import { SealedFile } from "./sealed-file.ts";
+
+// A spool prefix of its own: the base spec counts every `eyadex-sealed-*` directory of the shared
+// temporary folder, so a spool made here while it runs would fail its equality.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    mkdtemp: (prefix: string) =>
+      actual.mkdtemp(prefix.replace("eyadex-sealed-", "eyadex-teardown-spec-")),
+  };
+});
 
 function createCipher(): FieldCipher {
   return new FieldCipher(new Map([[1, randomBytes(32)]]), 1);

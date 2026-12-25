@@ -63,8 +63,8 @@ export class SealedFile {
     const ignoreTeardown = () => {};
     const cancel = () => {
       // A teardown that reports a failure emits `error` after `destroy()` returns, and an `error` event
-      // nobody listens to is an uncaught exception: every destroy leaves one one-shot listener behind for
-      // it, the automatic one after the last byte included.
+      // nobody listens to is an uncaught exception. So every destroy here leaves a one-shot listener
+      // behind, for a stream already destroyed whose teardown has not reported yet included.
       source.once("error", ignoreTeardown);
       source.destroy();
     };
@@ -116,8 +116,9 @@ export class SealedFile {
       throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
-      // The listener of the receive loop goes first and by name: `off` removes the last match, so it
-      // would otherwise take the one-shot just added and leave a listener that never goes away.
+      // The loop's listener goes before the last one-shot is added. They are two functions on purpose:
+      // `off` removes the last match, so one function for both would take the one-shot just added and
+      // leave a listener that never goes away.
       source.off("error", ignoreWhileOpen);
       cancel();
     }
