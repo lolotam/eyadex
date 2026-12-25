@@ -1,25 +1,73 @@
 """Synthetic local-only proof. Every runtime statement uses a real login connection."""
 import concurrent.futures
 import json
-from pathlib import Path
-import subprocess
-import uuid
 import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
 
-CONTAINER = os.environ.get('PDF_PROOF_CONTAINER', 'eyadex-pdf-ledger-5e3991ef')
-OUT = Path(os.environ.get('PDF_PROOF_OUTPUT', 'F:/Dev/Temp/eyadex-pdf-ledger-5e3991ef'))
-DATABASE = os.environ.get('PDF_PROOF_DATABASE', 'eyadex_verified')
+# The proofs insert rows and run the isolation SQL, so nothing about where they run is guessed: the caller
+# names a container, a database and an output directory, and `pdf` in the database name keeps the proofs
+# off the shared baseline database the other suites use. Checked once on import, before any docker call.
+DATABASE_NAME = re.compile(r'^[a-z][a-z0-9_]*$')
+CREATE_DATABASE = re.compile(r'CREATE DATABASE [a-z][a-z0-9_]*;?$', re.IGNORECASE)
+
+
+def targets(environ):
+    """Returns (container, output directory, database), or exits naming every missing or malformed one."""
+    container = environ.get('PDF_PROOF_CONTAINER', '')
+    database = environ.get('PDF_PROOF_DATABASE', '')
+    output = environ.get('PDF_PROOF_OUTPUT', '')
+    problems = []
+    if not container:
+        problems.append('PDF_PROOF_CONTAINER is required')
+    elif re.search(r'\s', container):
+        problems.append('PDF_PROOF_CONTAINER must be a name without whitespace')
+    if not database:
+        problems.append('PDF_PROOF_DATABASE is required')
+    elif not DATABASE_NAME.match(database) or 'pdf' not in database:
+        problems.append('PDF_PROOF_DATABASE must match ^[a-z][a-z0-9_]*$ and contain "pdf": '
+                        'the proofs never run against a shared baseline database')
+    if not output:
+        problems.append('PDF_PROOF_OUTPUT is required')
+    elif output != output.strip():
+        problems.append('PDF_PROOF_OUTPUT must be a directory path without surrounding whitespace')
+    if problems:
+        sys.exit('pdf-ledger proofs need explicit targets:\n  ' + '\n  '.join(problems))
+    return container, Path(output), database
+
+
+CONTAINER, OUT, DATABASE = targets(os.environ)
 results = []
 
 
-def run(sql, role='eyadex_app', ok=True):
+def run(sql, role='eyadex_app', ok=True, database=None):
+    # `database` exists for one statement only, CREATE DATABASE: every other statement connects to the
+    # validated proof database, so no caller can drift onto a shared one.
+    if database is None:
+        database = DATABASE
+    if not DATABASE_NAME.match(database) or ('pdf' not in database and not CREATE_DATABASE.match(sql.strip())):
+        raise SystemExit('proof statements connect to the proof database, or to a database whose name '
+                         'contains "pdf"; only CREATE DATABASE may be sent to another database')
     p = subprocess.run(['docker', 'exec', '-i', CONTAINER, 'psql', '-XAt',
-                        '-U', role, '-d', DATABASE, '-v', 'ON_ERROR_STOP=1'],
+                        '-U', role, '-d', database, '-v', 'ON_ERROR_STOP=1'],
                        input=sql, text=True, encoding="utf-8", capture_output=True, timeout=90)
     results.append(dict(role=role, sql=sql, exit=p.returncode, stdout=p.stdout, stderr=p.stderr))
     if ok is not None:
         assert (p.returncode == 0) == ok, results[-1]
     return p
+
+
+def evidence(name):
+    """Writes what this run executed under the given output directory, creating it when it is missing.
+
+    Every script writes its own evidence, so one run alone must not depend on an earlier script or on the
+    caller having made the directory first.
+    """
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT/name).write_text(json.dumps(results, indent=2), encoding='utf-8')
 
 
 def isolation_sql():
@@ -153,5 +201,4 @@ if __name__ == '__main__':
         proof()
         print('PASS: isolated roles, 101 global, 11 clinic, rollback, release, revisions')
     finally:
-        OUT.mkdir(parents=True, exist_ok=True)
-        (OUT/'proof.json').write_text(json.dumps(results, indent=2), encoding='utf-8')
+        evidence('proof.json')
