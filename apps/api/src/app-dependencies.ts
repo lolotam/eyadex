@@ -58,4 +58,9 @@ export interface AppDependencies extends WhatsappDependencies {
    * Production never sets it before pull request D.
    */
   readonly invoicePdfStatus?: { readonly rendererRevision: string } | undefined;
+  /**
+   * Test-only: enables the request route of this app instance with this trusted renderer revision.
+   * Production never sets it before pull request D.
+   */
+  readonly invoicePdfRequest?: { readonly rendererRevision: string } | undefined;
 }

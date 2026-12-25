@@ -24,3 +24,9 @@ export type InvoicePdfStatus = {
  * the contract changes once; the route itself ships in a later pull request.
  */
 export const invoicePdfEmptySchema = z.object({}).strict();
+
+/**
+ * The answer of `POST /v1/invoices/:id/pdf`: the same strict status object, so a request, a replay and
+ * a poll all speak one shape (ADR-0044 §5).
+ */
+export const requestInvoicePdfResponseSchema = invoicePdfStatusSchema;

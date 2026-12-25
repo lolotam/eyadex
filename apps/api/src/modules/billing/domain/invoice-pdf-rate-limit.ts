@@ -43,3 +43,37 @@ export function invoicePdfStatusLimitRules(ids: {
     },
   ];
 }
+
+const REQUEST_WINDOW_MS = 60_000;
+const REQUEST_PER_USER = 10;
+const REQUEST_PER_CLINIC = 100;
+
+const REQUEST_ROUTE = "invoice-pdf-request";
+
+/**
+ * بُعدا العدّ لمسار الطلب بالترتيب: المستخدم جوه عيادته الأول (10 في الدقيقة)، وبعده العيادة (100).
+ * نفس ترتيب مسار الحالة ولسببه؛ مفيش بُعد للفاتورة ولا لمفتاح القصد، وكل طلب بيتعدّ ومعاه الرد
+ * على المفتاح المتكرر.
+ *
+ * @param ids العيادة والمستخدم الموثوقان
+ * @returns البُعدين بالترتيب
+ */
+export function invoicePdfRequestLimitRules(ids: {
+  readonly clinicId: string;
+  readonly userId: string;
+}): readonly InvoicePdfLimitRule[] {
+  return [
+    {
+      route: REQUEST_ROUTE,
+      dimension: "user",
+      value: `${ids.clinicId}:${ids.userId}`,
+      limit: { max: REQUEST_PER_USER, windowMs: REQUEST_WINDOW_MS },
+    },
+    {
+      route: REQUEST_ROUTE,
+      dimension: "clinic",
+      value: ids.clinicId,
+      limit: { max: REQUEST_PER_CLINIC, windowMs: REQUEST_WINDOW_MS },
+    },
+  ];
+}

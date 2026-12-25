@@ -122,6 +122,7 @@ export function apiModule(
               deps.invoicePdfModel,
               deps.receiptPdf,
               deps.invoicePdfStatus,
+              deps.invoicePdfRequest,
             ),
             whatsappModule(deps),
             ClinicAuditModule,
