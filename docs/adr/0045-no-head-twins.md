@@ -31,9 +31,11 @@ an audit row that says a file was opened or a prescription printed while nothing
 object read, an external call with two writes. The public invoice link answered 500, because
 `PublicRateLimitGuard` keys its rules by method and has no `HEAD` row.
 
-Nothing in this repository sends `HEAD` to the API: the container health check reads `/robots.txt`
-from the web server with a `GET`, `docker/smoke-test.sh` calls `GET /api/v1/health`, and the web app
-sends none. One spec keeps `HEAD /v1/health` at 200.
+Nothing in this repository sends `HEAD` to the API. The three container health checks use `wget`,
+which sends a `GET`: `/robots.txt` on the web server (`Dockerfile`), `/v1/health` on the API
+(`apps/api/Dockerfile`) and `/health` on the worker (`apps/worker/Dockerfile`).
+`docker/smoke-test.sh` calls `GET /api/v1/health`, and the web app sends no `HEAD`. One spec keeps
+`HEAD /v1/health` at 200.
 
 Two shorter forms were measured on 2026-12-25 with Nest 12.0.3 and Fastify 5.12.4 and did not serve:
 
@@ -69,9 +71,9 @@ Two shorter forms were measured on 2026-12-25 with Nest 12.0.3 and Fastify 5.12.
   probe reads is the status, which stays 200.
 - A client that sends `HEAD` to an API route gets 404 from now on. None is known in this repository; a
   monitor outside it that does so on any route but health would see a change.
-- `head-twins-routes.db.spec.ts` reads the route table (`printRoutes`) and allows `HEAD` on the
-  health row only. A new route that must answer `HEAD` fails that spec until the list is a deliberate
-  one.
+- `head-twins-routes.db.spec.ts` reads every line of the route table (`printRoutes`), whatever its
+  shape, and allows `HEAD` on the health row only. A new route that must answer `HEAD` fails that
+  spec until the list is a deliberate one.
 - The two parts depend on each other. With the twins turned back on while the health route declares
   its `HEAD`, Fastify refuses to start the application (`Method 'HEAD' already declared for route
 '/v1/health'`), because the `GET` route is registered first and its twin has taken the place. The
