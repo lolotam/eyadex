@@ -47,9 +47,9 @@ function pgEnvFor(dbUrl: string): NodeJS.ProcessEnv {
 
 function ownerMaintenance(query: string): void {
   const maintenanceUrl = urlForDb(needEnv("EYADEX_TEST_OWNER_URL"), "postgres");
-  execFileSync("psql", [maintenanceUrl, "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-f", "-"], {
+  execFileSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-f", "-"], {
     input: query,
-    env: { ...process.env, PGCLIENTENCODING: "UTF8" },
+    env: pgEnvFor(maintenanceUrl),
     encoding: "utf8",
   });
 }
@@ -96,9 +96,9 @@ function openAppDb(dbName: string): Database {
 
 function ownerExec(dbName: string, query: string): void {
   const dbUrl = urlForDb(needEnv("EYADEX_TEST_OWNER_URL"), dbName);
-  execFileSync("psql", [dbUrl, "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-1", "-f", "-"], {
+  execFileSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-1", "-f", "-"], {
     input: query,
-    env: { ...process.env, PGCLIENTENCODING: "UTF8" },
+    env: pgEnvFor(dbUrl),
     encoding: "utf8",
   });
 }
@@ -158,7 +158,7 @@ describe("verifyPdfBaseline against disposable migrated databases", () => {
     await db0077.withNoTenant((tx) => expectBaselineError(() => verifyPdfBaseline(tx), "0077"));
   });
 
-  it("rejects drift on policy, trigger, and grant in an isolated 0078 database", async () => {
+  it("rejects drift on forced RLS, trigger, and grant in an isolated 0078 database", async () => {
     const mutations: readonly [string, string, string][] = [
       [
         "ALTER TABLE public.invoice_pdf_jobs NO FORCE ROW LEVEL SECURITY;",

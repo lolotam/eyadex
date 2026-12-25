@@ -32,6 +32,18 @@ describe("readInvoicePdfApiConfig — P21 peer separation", () => {
     );
   });
 
+  it("checks export access key collision before an invalid medical peer pair", () => {
+    expectConfigError(
+      envWith({
+        FINANCE_EXPORT_BLOB_S3_ACCESS_KEY: "pdf-reader-synthetic",
+        MEDICAL_BLOB_S3_ENDPOINT: "not-a-url",
+        MEDICAL_BLOB_S3_BUCKET: "eyadex-medical-blobs",
+      }),
+      ["INVOICE_PDF_READ_S3_ACCESS_KEY", "FINANCE_EXPORT_BLOB_S3_ACCESS_KEY"],
+      ["pdf-reader-synthetic"],
+    );
+  });
+
   it("never trims access keys when comparing against peer keys", () => {
     expect(
       readInvoicePdfApiConfig(

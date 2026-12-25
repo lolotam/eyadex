@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DeleteObjectCommand,
+  GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -175,6 +176,15 @@ describe("S3InvoicePdfObjects — P21 probe, P22 permissions and P22 failure", (
       await expect(
         probe.send(new ListObjectsV2Command({ Bucket: store.bucket })),
       ).rejects.toThrow();
+      const offPrefix = `clinic/${randomUUID()}/finance-exports/${randomUUID()}/1.pdf`;
+      store.objects.set(offPrefix, {
+        bytes: Buffer.from("off-prefix-secret"),
+        contentLength: 17,
+        contentType: "application/pdf",
+      });
+      await expect(
+        probe.send(new GetObjectCommand({ Bucket: store.bucket, Key: offPrefix })),
+      ).rejects.toMatchObject({ $metadata: { httpStatusCode: 403 } });
     } finally {
       probe.destroy();
     }

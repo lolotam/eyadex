@@ -48,9 +48,9 @@ function pgEnvFor(dbUrl: string): NodeJS.ProcessEnv {
 
 function ownerMaintenance(query: string): void {
   const maintenanceUrl = urlForDb(needEnv("EYADEX_TEST_OWNER_URL"), "postgres");
-  execFileSync("psql", [maintenanceUrl, "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-f", "-"], {
+  execFileSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-f", "-"], {
     input: query,
-    env: { ...process.env, PGCLIENTENCODING: "UTF8" },
+    env: pgEnvFor(maintenanceUrl),
     encoding: "utf8",
   });
 }

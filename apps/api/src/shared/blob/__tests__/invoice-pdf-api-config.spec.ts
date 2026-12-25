@@ -159,6 +159,7 @@ describe("readInvoicePdfApiConfig — P21 reader S3 fields", () => {
     ["empty", ""],
     ["unparsable", "not-a-url"],
     ["ftp scheme", "ftp://pdf-read.example.test"],
+    ["user without password", "https://user@pdf-read.example.test"],
     ["embedded credentials", "https://user:pass@pdf-read.example.test"],
     ["pathname", "https://pdf-read.example.test/sub"],
     ["query", "https://pdf-read.example.test?foo=bar"],
@@ -168,6 +169,14 @@ describe("readInvoicePdfApiConfig — P21 reader S3 fields", () => {
     expectConfigError(envWith({ INVOICE_PDF_READ_S3_ENDPOINT: value }), [
       "INVOICE_PDF_READ_S3_ENDPOINT",
     ]);
+  });
+
+  it.each([
+    ["min 3 chars", "abc"],
+    ["max 63 chars", "a".repeat(63)],
+  ])("accepts valid bucket length %s", (_label, bucket) => {
+    const config = readInvoicePdfApiConfig(envWith({ INVOICE_PDF_READ_S3_BUCKET: bucket }));
+    expect(config?.read.bucket).toBe(bucket);
   });
 
   it.each<[string, unknown]>([

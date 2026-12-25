@@ -30,6 +30,14 @@ import { S3InvoicePdfObjects } from "../s3-invoice-pdf-objects.ts";
 
 const MAX_STORED_LENGTH = 7_290_332;
 const canonicalKey = () => `clinic/${randomUUID()}/invoice-pdfs/${randomUUID()}/${randomUUID()}`;
+function binaryBody(chunk: Buffer): Readable {
+  return new Readable({
+    read() {
+      this.push(chunk);
+      this.push(null);
+    },
+  });
+}
 const READER_CONFIG = {
   endpoint: "http://127.0.0.1:9000",
   bucket: "eyadex-invoice-pdfs-test",
@@ -67,12 +75,30 @@ describe("S3InvoicePdfObjects — mocked SDK invariants", () => {
     expect(sdk.destroyImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("passes credentials with leading and trailing spaces to S3Client verbatim", () => {
+    const padded = new S3InvoicePdfObjects({
+      ...READER_CONFIG,
+      accessKey: "  reader-key-padded  ",
+      secretKey: "  reader-secret-padded  ",
+    });
+    try {
+      expect(sdk.clientConfigs.at(-1)).toMatchObject({
+        credentials: {
+          accessKeyId: "  reader-key-padded  ",
+          secretAccessKey: "  reader-secret-padded  ",
+        },
+      });
+    } finally {
+      padded.close();
+    }
+  });
+
   it("sends Bucket and Key only with the caller's signal and starts no timer on GET", async () => {
     vi.useFakeTimers();
     const key = canonicalKey();
     const controller = new AbortController();
     sdk.sendImpl.mockResolvedValueOnce({
-      Body: Readable.from([Buffer.from("ok")]),
+      Body: binaryBody(Buffer.from("ok")),
       ContentLength: 2,
     });
     const obj = await adapter.get(key, controller.signal);
@@ -130,8 +156,14 @@ describe("S3InvoicePdfObjects — mocked SDK invariants", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("accepts exact MAX_STORED_LENGTH and rejects coerced/fractional lengths while destroying refused bodies", async () => {
-    const okBody = Readable.from([Buffer.from("x")]);
+  it("accepts exact 1 and MAX_STORED_LENGTH and rejects coerced/fractional lengths while destroying refused bodies", async () => {
+    const minBody = binaryBody(Buffer.from("x"));
+    sdk.sendImpl.mockResolvedValueOnce({ Body: minBody, ContentLength: 1 });
+    const minAccepted = await adapter.get(canonicalKey(), new AbortController().signal);
+    expect(minAccepted.storedLength).toBe(1);
+    minAccepted.source.destroy();
+
+    const okBody = binaryBody(Buffer.from("x"));
     sdk.sendImpl.mockResolvedValueOnce({ Body: okBody, ContentLength: MAX_STORED_LENGTH });
     const accepted = await adapter.get(canonicalKey(), new AbortController().signal);
     expect(accepted.storedLength).toBe(MAX_STORED_LENGTH);

@@ -128,4 +128,13 @@ describe("verifyInvoicePdfApiDatabase — P21 catalogue (unit)", () => {
     );
     await expectDatabaseUrlError(() => verifyInvoicePdfApiDatabase(commitFault.db), "commit-fault");
   });
+
+  it("throws a fresh ConfigurationError instance on each failure", async () => {
+    const db = fakeDb(async () => [{ db_role: "eyadex_platform" }]).db;
+    const first = await verifyInvoicePdfApiDatabase(db).catch((e: unknown) => e);
+    const second = await verifyInvoicePdfApiDatabase(db).catch((e: unknown) => e);
+    expect(first).toBeInstanceOf(ConfigurationError);
+    expect(second).toBeInstanceOf(ConfigurationError);
+    expect(second).not.toBe(first);
+  });
 });
