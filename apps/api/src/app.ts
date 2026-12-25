@@ -38,7 +38,7 @@ import { AppointmentsModule } from "./modules/appointments/index.ts";
 import { MedicalModule, registerAttachmentUploads } from "./modules/medical/index.ts";
 import {
   BillingModule,
-  registerInvoicePdfStatusHeadRefusal,
+  registerDocumentHeadRefusal,
   registerLogoUploads,
 } from "./modules/billing/index.ts";
 import { ClinicAuditModule, PlatformAuditModule } from "./modules/audit/index.ts";
@@ -243,8 +243,8 @@ export async function startApi(
   // The attachment upload is the only multipart route; every other route keeps refusing the type.
   await registerAttachmentUploads(app.getHttpAdapter().getInstance());
   registerLogoUploads(app.getHttpAdapter().getInstance());
-  // A HEAD on the PDF status and download routes is refused before any guard runs, on and off (ADR-0044).
-  registerInvoicePdfStatusHeadRefusal(app.getHttpAdapter().getInstance());
+  // A HEAD on the document routes is refused before any guard runs, on and off (ADR-0044 §10; #230).
+  registerDocumentHeadRefusal(app.getHttpAdapter().getInstance());
   whatsappHooks(app.getHttpAdapter().getInstance());
   // A route without exactly one access declaration fails the boot, not just its requests (RBAC-04).
   assertRouteAccess(app.get(ModulesContainer));
