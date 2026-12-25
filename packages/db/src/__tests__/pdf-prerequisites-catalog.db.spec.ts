@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createDatabase, type Database, type Tx } from "../index.ts";
-import { PdfBaselineError, verifyPdfBaseline } from "@eyadex/db/pdf-prerequisites-catalog";
+import { PdfBaselineError, verifyPdfBaseline } from "../pdf-prerequisites-catalog.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoDir = resolve(here, "../../../..");

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Tx } from "../tenant.ts";
-import { PdfBaselineError, verifyPdfBaseline } from "@eyadex/db/pdf-prerequisites-catalog";
+import { PdfBaselineError, verifyPdfBaseline } from "../pdf-prerequisites-catalog.ts";
 
 const CHECK_NAMES = [
   "ledger_tables",
