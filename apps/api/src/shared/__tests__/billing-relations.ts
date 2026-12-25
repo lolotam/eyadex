@@ -3,6 +3,8 @@
 // come through its ports, bound in billing.module.ts to the adapters their owners export from index.ts.
 export const BILLING_RELATIONS = [
   "invoice_pdf_jobs",
+  "invoice_pdf_upload_attempts",
+  "invoice_pdf_artifacts",
   "generate_series",
   "clinic_services",
   "service_provider_prices",
