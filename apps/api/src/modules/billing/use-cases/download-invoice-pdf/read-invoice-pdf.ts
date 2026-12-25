@@ -202,7 +202,11 @@ async function release(
     await file.dispose();
     return false;
   } catch {
-    onCleanupFailure?.();
+    try {
+      onCleanupFailure?.();
+    } catch {
+      // The hook is the caller's; its own failure must not skip the zeroing of the bytes it refuses.
+    }
     return true;
   }
 }

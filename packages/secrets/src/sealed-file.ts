@@ -59,11 +59,13 @@ export class SealedFile {
     onCleanupFailure?: () => void,
   ): Promise<SealedFile> {
     if (!(source instanceof Readable)) throw new TypeError("sealed_file_source_not_cancellable");
-    const ignoreError = () => {};
+    const ignoreWhileOpen = () => {};
+    const ignoreTeardown = () => {};
     const cancel = () => {
       // A teardown that reports a failure emits `error` after `destroy()` returns, and an `error` event
-      // nobody listens to is an uncaught exception: every destroy leaves one listener behind for it.
-      source.once("error", ignoreError);
+      // nobody listens to is an uncaught exception: every destroy leaves one one-shot listener behind for
+      // it, the automatic one after the last byte included.
+      source.once("error", ignoreTeardown);
       source.destroy();
     };
     if (
@@ -78,7 +80,7 @@ export class SealedFile {
       signal.throwIfAborted();
     }
     // Protect the stream while asynchronous file creation runs, before for-await installs its handler.
-    source.on("error", ignoreError);
+    source.on("error", ignoreWhileOpen);
     signal.addEventListener("abort", cancel, { once: true });
     let result: SealedFile | undefined;
     try {
@@ -114,8 +116,10 @@ export class SealedFile {
       throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
+      // The listener of the receive loop goes first and by name: `off` removes the last match, so it
+      // would otherwise take the one-shot just added and leave a listener that never goes away.
+      source.off("error", ignoreWhileOpen);
       cancel();
-      source.off("error", ignoreError);
     }
   }
 
