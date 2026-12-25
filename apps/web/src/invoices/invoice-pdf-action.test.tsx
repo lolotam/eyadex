@@ -102,6 +102,8 @@ describe("invoice PDF feedback", () => {
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute("aria-busy", "true");
       expect(button).toHaveAttribute("aria-describedby", screen.getByRole("status").id);
+      // One gap between the button and its text, as before the region was always mounted.
+      expect(screen.getByRole("status").className).toBe("ps-2 text-sm text-muted-foreground");
       expect(open).toHaveBeenCalledTimes(1);
       expect(api.pdf).toHaveBeenCalledTimes(1);
       await act(async () => request.resolve(blob));

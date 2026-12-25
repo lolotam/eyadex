@@ -51,8 +51,10 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
     },
   });
 
+  // One element in the page's action row, which spaces its items with a gap: as a second child, the
+  // always-mounted but empty status would open a gap beside the button.
   return (
-    <>
+    <span className="inline-flex items-center">
       <Button
         variant="outline"
         size="sm"
@@ -81,10 +83,13 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
         id={statusId}
         role="status"
         aria-live="polite"
-        className="text-sm text-muted-foreground"
+        className={
+          // A flex item keeps its padding when empty, so the room is taken only while there is text.
+          pdf.isPending ? "ps-2 text-sm text-muted-foreground" : "text-sm text-muted-foreground"
+        }
       >
         {pdf.isPending ? t("finance.detail.pdfPreparing") : ""}
       </span>
-    </>
+    </span>
   );
 }

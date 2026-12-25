@@ -9,11 +9,14 @@ vi.mock("@/shared/persona/persona-provider", () => ({
   usePersona: () => ({ persona: { kind: "clinic_admin", clinicId: "synthetic", memberId: null } }),
 }));
 
+// The action sits in a row like the page's: its gap is what a second child of the action would open.
 function show() {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <I18nProvider manageDocument={false}>
-        <InvoicePdfAction invoiceId="synthetic-invoice" onErrorChange={() => {}} />
+        <div className="flex flex-wrap items-center gap-2">
+          <InvoicePdfAction invoiceId="synthetic-invoice" onErrorChange={() => {}} />
+        </div>
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -24,6 +27,17 @@ describe("the invoice PDF button on phones and screen readers", () => {
   it("the status region is there before the click, so 'Preparing' is announced", () => {
     show();
     expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("is one item of the page's action row and takes no room beside the button at rest", () => {
+    show();
+    // The nearest div is the row: the button itself carries gap-2, so a class lookup finds it first.
+    const row = screen.getByRole("button").closest("div");
+    expect(row?.className).toBe("flex flex-wrap items-center gap-2");
+    expect(row?.children).toHaveLength(1);
+    // No gap inside the action either: an empty flex item takes room there as well.
+    expect(row?.firstElementChild?.className).toBe("inline-flex items-center");
+    expect(screen.getByRole("status").className).toBe("text-sm text-muted-foreground");
   });
 
   it("the button is at least 44px tall below the sm breakpoint only", () => {
