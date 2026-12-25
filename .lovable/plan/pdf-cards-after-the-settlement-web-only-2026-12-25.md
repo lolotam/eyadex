@@ -19,10 +19,11 @@ Read first: `CLAUDE.md` §4 and §7; `AGENTS.md` ("Quick rules (Lovable-maintain
 
 | Key                                  | ar                                                                                              | en                                                                                                                    |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `finance.detail.pdfUnavailableTitle` | «ملف PDF غير متاح حاليًا»                                                                       | "PDF isn't available right now"                                                                                       |
+| `finance.detail.pdfUnavailableTitle` | «ملف PDF مش متاح حاليًا»                                                                        | "PDF currently unavailable"                                                                                           |
 | `finance.detail.pdfUnavailableBody`  | «إنشاء ملفات PDF للفواتير غير متاح على السيرفر الآن. حاول لاحقًا، أو اطبع الفاتورة من المتصفح.» | "Invoice PDFs can't be created on the server at the moment. Try again later, or print the invoice from your browser." |
 | `payments.receipts.pdfUnavailable`   | «ملف PDF لهذا الإيصال غير متاح حاليًا. حاول لاحقًا.»                                            | "The PDF for this receipt isn't available right now. Try again later."                                                |
 
+- The title is the sentence the P5 plan fixed for the off state (`docs/superpowers/plans/2026-12-25-p5-invoice-pdf-request-status-download.md`, "Handoff contract for the web"). The body is a proposal.
 - The last sentence of the invoice body stays only if the browser check shows that the invoice page prints correctly.
 - Say "not available right now", never "coming soon": the same answer arrives when a server dependency is down.
 - Put the two invoice keys in `en-finance.ts` and `ar-finance.ts` (165 and 166 lines) and the receipt key in `en-payments.ts` and `ar-payments.ts`. Never add a line to `ar.ts`: it is at 300, the cap.
@@ -74,7 +75,7 @@ With the pipeline on, the API works in three steps (`packages/contracts/src/fina
 
 The web has none of it today. `FinanceApi` declares only `pdf` (`shared/api/finance-client.ts:82`), and the mock renders a file directly (`shared/api/mock/mock-finance.ts:173-188`). The four codes `pdf_pending`, `pdf_request_required`, `pdf_busy` and `pdf_render_failed` are already in the web catalogue with both messages.
 
-The orchestrator settles these before the card is sent, and writes them into the contract: how often the page polls the status (the route allows 60 calls a minute per user), how long it waits before it offers a retry, and what it does when a ready file expires during the wait. TODO(spec).
+**The contract is already written:** the section "Handoff contract for the web" of `docs/superpowers/plans/2026-12-25-p5-invoice-pdf-request-status-download.md`. Read it in full before the card; it is not reopened here. In short: `finance-client.ts` adds `requestInvoicePdf(persona, invoiceId, idempotencyKey)` and `invoicePdfStatus(persona, invoiceId)`; one click submits once and the button is disabled at once; only the status is polled, 2 s after each answer for the first 30 s, then every 5 s, and never past 6 minutes; a ready file is opened by a fresh click, never by the poll itself; a `409 pdf_pending` on open resumes the polling, `request_required` asks for a new copy, and a 429 waits for `Retry-After`; the mock gets a deterministic test mode that the preview does not turn on by default.
 
 ## Order, checks and handoff
 
