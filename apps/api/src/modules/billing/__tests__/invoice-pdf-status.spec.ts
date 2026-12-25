@@ -105,6 +105,9 @@ const setup = (
       calls.push("patientRevision");
       return options.patientRev === undefined ? "5" : options.patientRev;
     }),
+    lockShared: vi.fn(async () => {
+      throw new Error("status must use the unlocked read, not lockShared");
+    }),
   };
   const headerRevisions: PdfHeaderRevisions = {
     read: vi.fn(async () => {

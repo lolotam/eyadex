@@ -164,6 +164,9 @@ const setup = (opts: SetupOpts = {}) => {
   } as unknown as BillingPatientReader;
   const patientRevision: PdfPatientRevision = {
     read: vi.fn(async () => (calls.push("patientRevision"), "3")),
+    lockShared: vi.fn(async () => {
+      throw new Error("submit must read the patient revision with read(), not lockShared()");
+    }),
   };
   const headerRevisions: PdfHeaderRevisions = {
     read: vi.fn(async () => (calls.push("headerLock"), { clinic: "1", branch: "2" })),
