@@ -59,16 +59,17 @@ export PGOPTIONS='-c lock_timeout=5s -c statement_timeout=<rehearsal ceiling> -c
 
 - `lock_timeout=5s` is the value the staging runbook already uses (`docs/specs/staging-runbook.md` §3b). Keep it: it bounds the stall of every query queued behind the migration to five seconds per attempt.
 - `statement_timeout` is ten times the slowest rehearsal time of one file, capped at 300 s. A file that needs longer than that is a reason to stop and re-plan, not to wait.
+- Measured on these two files ([rehearsal receipt](backup-restore-and-migration-rehearsal.md), section 4): the formula gives 0.7 s to 1.2 s, below `lock_timeout`, so a blocked run ends on `statement_timeout` first. `TODO(spec)`: the owner chooses between keeping the formula, reading section 6 step 4 as "aborts on either timeout", and a floor above `lock_timeout`.
 - The budgets are effective for every connection the runner opens, because `psql` passes `PGOPTIONS` to the server. The one command that creates the ledger table sets its own `PGOPTIONS` and is not covered; on production the ledger already exists.
 
 ## 6. Rehearsal (before asking for the execution approval)
 
-1. Restore the latest production dump (section 7) into an isolated database on an isolated host, never into the one the applications use. Create the four runtime roles there if the host has none.
+1. Restore the latest production dump (section 7) into an isolated database on an isolated host, never into the one the applications use. Create the four runtime roles there if the host has none. Initialise that cluster under a superuser name that is not among the roles of the roles file, or the file's first statement fails. Restore with owners and privileges: the rehearsal needs every role and grant of the source ([rehearsal receipt](backup-restore-and-migration-rehearsal.md), section 6).
 2. Run the file set of the release SHA, exported with `git archive <sha> db` so the scripts keep LF line endings.
 3. Measure each file three times: total duration, and the longest wait for a lock from the log line `canceling statement due to lock timeout` or `pg_locks`.
-4. Repeat once with a reader and a writer transaction held open on `patients` when the run starts: the run must abort on `lock_timeout`, `--status` must still list both files as pending, and a second run after the holder ends must succeed.
+4. Repeat once with a reader and a writer transaction held open on `patients` when the run starts: the run must abort on `lock_timeout`, `--status` must still list both files as pending, and a second run after the holder ends must succeed. Start the two holder sessions before the budgets are exported, with `PGOPTIONS` unset: with the budgets in their environment they end before the run reaches `patients`, and the run passes.
 5. Run every `db/tests/*.sql` afterwards and keep the line `RLS isolation tests: all passed (PDF ledger probes included)`.
-6. Record the numbers in the receipt (section 10). If any file is slower than its budget, stop: the plan goes back to the owner with the numbers.
+6. Record the numbers in the receipt (section 11). If any file is slower than its budget, stop: the plan goes back to the owner with the numbers.
 
 ## 7. Backup and restore receipt
 
@@ -79,6 +80,7 @@ Taken in the window, before anything is applied, and kept outside the repository
 3. `pg_restore --list` on the dump: the command must succeed and the entry count goes into the receipt.
 4. Size and `sha256` of both files into the receipt.
 5. **Restore drill:** restore the dump into an empty isolated database and compare the row counts of `clinics`, `patients`, `invoices`, `payments` and `audit_log` with the source, read with `SELECT count(*)`. Equal counts are the receipt. Without this step there is no verified backup, and the window does not start.
+6. A dump of one database carries neither the roles nor the database-level revoke of `db/sql/0022`. After any restore, run `db/sql/0022_revoke_temporary.sql` on the copy as its owner before an application or the tests use it. The copy's ledger still lists `0022`, so `--status` does not show it; `db/tests/temporary-objects.sql` does.
 
 ## 8. The window
 
@@ -121,11 +123,11 @@ A `lock_timeout` or `statement_timeout` aborts the file's transaction. Nothing o
 
 The baseline is forward-only (`CLAUDE.md` §5.1). Three cases:
 
-| Situation                                        | Action                                                                                                                                                                                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Both files applied and the switch stays off      | Nothing to undo. The ledger is empty and unused; the next release runs as before.                                                                                                                                                                                  |
-| A defect is found in an applied file             | A new reviewed file fixes it forward. Never edit the applied file.                                                                                                                                                                                                 |
-| The database must return to its pre-window state | Only in the window itself, with writes blocked: stop the three applications, restore the dump from section 7, verify with the counts, start the applications. After the window this costs every write since, so it is the owner's decision and is recorded as one. |
+| Situation                                        | Action                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Both files applied and the switch stays off      | Nothing to undo. The ledger is empty and unused; the next release runs as before.                                                                                                                                                                                                                                                                               |
+| A defect is found in an applied file             | A new reviewed file fixes it forward. Never edit the applied file.                                                                                                                                                                                                                                                                                              |
+| The database must return to its pre-window state | Only in the window itself, with writes blocked: stop the three applications, restore the dump from section 7 with owners and privileges, run `db/sql/0022_revoke_temporary.sql` on it (section 7, step 6), verify with the counts, start the applications. After the window this costs every write since, so it is the owner's decision and is recorded as one. |
 
 Objects, keys and evidence are never removed by hand in a rollback.
 
