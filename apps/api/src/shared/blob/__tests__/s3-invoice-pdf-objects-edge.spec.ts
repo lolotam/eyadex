@@ -131,11 +131,7 @@ describe("S3InvoicePdfObjects — round 3 adapter edge contracts", () => {
     vi.useFakeTimers();
     const aborted = new AbortController();
     aborted.abort(new Error("caller_pre_abort"));
-    await expectBucketRefused(() =>
-      (adapter as unknown as { verifyBucket(signal?: AbortSignal): Promise<void> }).verifyBucket(
-        aborted.signal,
-      ),
-    );
+    await expectBucketRefused(() => adapter.verifyBucket(aborted.signal));
     expect(sdk.sendImpl).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -153,9 +149,7 @@ describe("S3InvoicePdfObjects — round 3 adapter edge contracts", () => {
       });
     });
 
-    const pending = (
-      adapter as unknown as { verifyBucket(signal?: AbortSignal): Promise<void> }
-    ).verifyBucket(controller.signal);
+    const pending = adapter.verifyBucket(controller.signal);
     const outcome = pending.then(
       () => undefined,
       (err: unknown) => err,
@@ -170,11 +164,7 @@ describe("S3InvoicePdfObjects — round 3 adapter edge contracts", () => {
     resolveLate({});
 
     sdk.sendImpl.mockResolvedValueOnce({});
-    await expect(
-      (adapter as unknown as { verifyBucket(signal?: AbortSignal): Promise<void> }).verifyBucket(
-        new AbortController().signal,
-      ),
-    ).resolves.toBeUndefined();
+    await expect(adapter.verifyBucket(new AbortController().signal)).resolves.toBeUndefined();
   });
 
   it("2e: close() during an active probe rejects it, aborts transport, and clears timer", async () => {
@@ -270,9 +260,7 @@ describe("S3InvoicePdfObjects — round 3 adapter edge contracts", () => {
     const caller = new AbortController();
     let resolveAbort!: (value: unknown) => void;
     sdk.sendImpl.mockImplementationOnce(() => new Promise((resolve) => (resolveAbort = resolve)));
-    const abortPending = (
-      abortAdapter as unknown as { verifyBucket(signal?: AbortSignal): Promise<void> }
-    ).verifyBucket(caller.signal);
+    const abortPending = abortAdapter.verifyBucket(caller.signal);
     resolveAbort({});
     caller.abort(new Error("same_tick_abort"));
     const outcome = await abortPending.then(

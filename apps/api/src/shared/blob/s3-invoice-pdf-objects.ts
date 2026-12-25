@@ -36,18 +36,6 @@ const isStoredLength = (value: unknown): value is number =>
   value >= 1 &&
   value <= MAX_STORED_LENGTH;
 
-/**
- * بيفحص رد الـ `GET` ويسلّم تدفق آمن للقارئ، أو بيرفض قبل ما أي تدفق يطلع بره.
- *
- * القارئ بياخد تدفق وسيط مش جسم الـ HTTP نفسه: كل خطأ من الجسم أو إجهاض من النداء بيبقى
- * الخطأ الثابت، والقارئ لو ضيّع التدفق الجسم بيتقفل معاه. الإجهاض بيفضل شغّال طول القراءة مش
- * بس لحد وصول الرؤوس.
- *
- * @param response رد الـ `GetObject`
- * @param signal إشارة إلغاء النداء
- * @returns التدفق الوسيط وطول الكائن المختوم
- * @throws Error لو الجسم مش تدفق ثنائي أو الطول مش مقبول أو النداء أُجهض وقت التسليم
- */
 /** تدفق ثنائي بس: الوضع النصّي (objectMode أو encoding) بيدخّل في القارئ قيم مش بايتات. */
 const isBinary = (body: Readable): boolean =>
   !body.readableObjectMode && body.readableEncoding === null;
@@ -62,6 +50,18 @@ const discard = (body: unknown): void => {
   body.destroy();
 };
 
+/**
+ * بيفحص رد الـ `GET` ويسلّم تدفق آمن للقارئ، أو بيرفض قبل ما أي تدفق يطلع بره.
+ *
+ * القارئ بياخد تدفق وسيط مش جسم الـ HTTP نفسه: كل خطأ من الجسم أو إجهاض من النداء بيبقى
+ * الخطأ الثابت، والقارئ لو ضيّع التدفق الجسم بيتقفل معاه. الإجهاض بيفضل شغّال طول القراءة مش
+ * بس لحد وصول الرؤوس.
+ *
+ * @param response رد الـ `GetObject`
+ * @param signal إشارة إلغاء النداء
+ * @returns التدفق الوسيط وطول الكائن المختوم
+ * @throws Error لو الجسم مش تدفق ثنائي أو الطول مش مقبول أو النداء أُجهض وقت التسليم
+ */
 function handOver(
   response: GetObjectCommandOutput | undefined,
   signal: AbortSignal,
