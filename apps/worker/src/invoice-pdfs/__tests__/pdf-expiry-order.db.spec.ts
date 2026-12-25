@@ -35,19 +35,23 @@ describe("PgPdfExpiryStore ordering tie-break (A9)", () => {
     const tiedIdsAsc = Array.from({ length: 8 }, () => randomUUID()).sort();
     const tiedIdsDesc = [...tiedIdsAsc].reverse();
 
-    // Seed eight tied bundles in one transaction with descending artifact ids paired with
+    // Seed eight tied bundles one row at a time with descending artifact ids paired with
     // ascending job ids and ascending invoice_version, matching pdf-scan-order.db.spec.ts.
-    // Two rows can flip to ascending ctid when non-HOT updates leave reusable line pointers;
-    // eight rows in one batch prevent mid-batch vacuum and make a full reversal vanishingly rare
-    // while keeping every job-driven plan (job_id, invoice_pdf_current_generation) reversed too.
-    seedReadyBundles(
-      world,
-      tiedIdsDesc.map((artifactId, index) => ({
-        jobId: jobIdsAsc[index]!,
-        artifactId,
-        expiresAt: fixedExpiry,
-      })),
-    );
+    // Separate single-row calls keep seedReadyBundles' UPDATE ... FROM (VALUES ...) from
+    // reversing the whole batch under an invoice_pdf_artifacts_pkey Index Scan plan.
+    // Non-HOT updates keep their dead line pointers until VACUUM cleans the indexes and updates
+    // the free space map (PostgreSQL 18 docs: VACUUM INDEX_CLEANUP, §27.4.5, §66.7); with eight
+    // rows, an autovacuum freeing an older slot can move a row earlier without reversing all eight,
+    // while job_id and invoice_pdf_current_generation orders stay reversed too.
+    for (const [index, artifactId] of tiedIdsDesc.entries()) {
+      seedReadyBundles(world, [
+        {
+          jobId: jobIdsAsc[index]!,
+          artifactId,
+          expiresAt: fixedExpiry,
+        },
+      ]);
+    }
 
     const tiedRows = ownerJson<{ id: string; expires_at: string }[]>(
       `SELECT id::text, expires_at::text FROM invoice_pdf_artifacts
