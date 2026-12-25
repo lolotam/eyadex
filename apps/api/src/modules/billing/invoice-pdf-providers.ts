@@ -160,8 +160,8 @@ function invoicePdfRequestProviders(
  * supplied, and the private download (ADR-0044 §5), off unless its runtime is supplied.
  *
  * @param adapters the adapters billing.module.ts constructed for these providers
- * @param runtime what a test may inject: a renderer, a model renderer, and the enabled status, request
- *   and download routes
+ * @param runtime what a test may inject alone (a renderer, a model renderer, one enabled route) and what
+ *   production supplies together for the status, request and download routes (`composeInvoicePdfs`)
  * @param logger the app's safe logger, for the download's one fixed cleanup alert
  * @returns the Nest providers
  */

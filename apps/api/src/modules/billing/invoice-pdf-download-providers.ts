@@ -27,7 +27,8 @@ import { InvoicePdfReads } from "./use-cases/download-invoice-pdf/invoice-pdf-re
  * through the app's sanitising logger, once, by a fixed callback.
  *
  * @param adapters the adapters billing.module.ts constructed for the invoice PDF providers
- * @param runtime what a test injects: the trusted renderer revision and the encrypted-object store
+ * @param runtime the trusted renderer revision and the encrypted-object store, from a test or from
+ *   `composeInvoicePdfs` in production
  * @param logger the app's safe logger, the only place the fixed cleanup alert is written
  * @returns the Nest providers, or none while the download is off
  */
