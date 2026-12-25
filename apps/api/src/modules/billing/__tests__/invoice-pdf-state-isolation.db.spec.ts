@@ -9,12 +9,16 @@ import { PgInvoicePdfState } from "../persistence/pg-invoice-pdf-state.ts";
 import { clearInvoiceJobs, seedCompleteBundle, seedJob } from "./invoice-pdf-status-fixtures.ts";
 
 // P4: direct RLS isolation of PgInvoicePdfState.read and runtime-role denials.
+// Mixed child ids (a job of clinic B with an artifact or upload naming clinic A) are rejected by the
+// composite foreign keys in 0077_invoice_pdf_ledger.sql and cannot be seeded.
 const SHARED_INVOICE_ID = randomUUID();
 const FOREIGN_ONLY_INVOICE_ID = randomUUID();
 const REVISION = "test-v1:1:1:1";
 
 let owner: Sql;
 let db: Database;
+let sharedBundleJobId: string;
+let foreignFailedJobId: string;
 let clinicA: { clinicId: string; branchId: string; patientId: string };
 let clinicB: { clinicId: string; branchId: string; patientId: string };
 const reader = new PgInvoicePdfState();
@@ -57,13 +61,15 @@ beforeAll(async () => {
       2026, 2, 'SYN-2', 'issued', 'manual', clock_timestamp(), 'KWD', 3, 0, 0, 0, 0, 0,
       ${clinicB.clinicId}, clock_timestamp(), clock_timestamp())`;
 
-  await seedCompleteBundle(owner, {
-    clinicId: clinicB.clinicId,
-    invoiceId: SHARED_INVOICE_ID,
-    version: 1,
-    revision: REVISION,
-  });
-  await seedJob(owner, {
+  sharedBundleJobId = (
+    await seedCompleteBundle(owner, {
+      clinicId: clinicB.clinicId,
+      invoiceId: SHARED_INVOICE_ID,
+      version: 1,
+      revision: REVISION,
+    })
+  ).jobId;
+  foreignFailedJobId = await seedJob(owner, {
     clinicId: clinicB.clinicId,
     invoiceId: FOREIGN_ONLY_INVOICE_ID,
     version: 1,
@@ -101,6 +107,48 @@ describe("PgInvoicePdfState isolation (P4)", () => {
       }),
     );
     expect(foreign).toEqual({ live: null, terminal: null, evidence: null });
+  });
+
+  it("returns clinic B's own ready bundle and failed terminal row as a positive control", async () => {
+    const sharedB = await db.withTenant(clinicB.clinicId, (tx) =>
+      reader.read(tx, {
+        clinicId: clinicB.clinicId,
+        invoiceId: SHARED_INVOICE_ID,
+        version: 1,
+        revision: REVISION,
+      }),
+    );
+    expect(sharedB).toEqual({
+      live: { jobId: sharedBundleJobId, status: "ready" },
+      terminal: null,
+      evidence: {
+        artifactReady: true,
+        uploadPublished: true,
+        attemptMatches: true,
+        fenceMatches: true,
+        writerStopped: true,
+        keyDeterministic: true,
+        keyVersionPositive: true,
+        byteLengthInRange: true,
+        expiryMirrored: true,
+        expiryFuture: true,
+        jobQuiescent: true,
+      },
+    });
+
+    const failedB = await db.withTenant(clinicB.clinicId, (tx) =>
+      reader.read(tx, {
+        clinicId: clinicB.clinicId,
+        invoiceId: FOREIGN_ONLY_INVOICE_ID,
+        version: 1,
+        revision: REVISION,
+      }),
+    );
+    expect(failedB).toEqual({
+      live: null,
+      terminal: { jobId: foreignFailedJobId, status: "failed" },
+      evidence: null,
+    });
   });
 
   it("changes zero rows on a foreign update under clinic A context", async () => {

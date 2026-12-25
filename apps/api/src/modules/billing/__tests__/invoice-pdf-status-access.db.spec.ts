@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -21,14 +23,16 @@ import {
 import {
   clearStatusRateKeys,
   openStatusHarness,
+  redisDbUrl,
   statusGet,
 } from "./invoice-pdf-status-fixtures.ts";
 
-// P2 + P3: reach and refusal order on both the off gate and the enabled status route.
+// P2 + P3: reach and refusal order on both the off gate and the enabled status route (Redis DB 3).
+const REDIS_URL = redisDbUrl(3);
 let redis: Redis;
 
 beforeAll(async () => {
-  redis = new Redis(process.env["EYADEX_TEST_REDIS_URL"]!);
+  redis = new Redis(REDIS_URL);
 });
 
 beforeEach(async () => {
@@ -60,6 +64,7 @@ describe.each([
   beforeAll(async () => {
     h = await openStatusHarness(
       enabled ? { invoicePdfStatus: { rendererRevision: "test-v1" } } : {},
+      { REDIS_URL },
     );
     invalidate = h.app.get<AuthorizationInvalidator>(AUTHORIZATION_INVALIDATOR);
     C = await financeClinic(h, invalidate);
@@ -83,7 +88,11 @@ describe.each([
       await customRole(h, C.clinicId, ["view:invoices:branch", "view:invoices:own"]),
       { allBranches: false, branchIds: [C.branchR] },
     );
-    await serviceAppointment(h, C, pD, "11:00", "arrived");
+    // Give branchAndOwn a real own relationship with pD so 404 proves no branch->own fall-through.
+    await h.owner`INSERT INTO visits (clinic_id, id, branch_id, patient_id, provider_membership_id,
+      status, started_at, created_at, updated_at)
+      VALUES (${C.clinicId}, ${randomUUID()}, ${C.branchD}, ${pD}, ${branchAndOwn.memberId},
+        'draft', now(), now(), now())`;
     allBranches = await memberOn(
       h,
       C.admin,
@@ -100,6 +109,9 @@ describe.each([
   const get = (id: string, cookie?: string, host?: string) =>
     statusGet(h, `/v1/invoices/${id}/pdf/status`, { cookie, host });
 
+  const invoiceAuditsSince = async (since: Date) =>
+    (await auditSince(h, C.clinicId, since)).filter((row) => row["entity_type"] === "invoice");
+
   it("enforces reach rules without writing audit rows", async () => {
     const since = new Date();
     expect((await get(invoiceD.id, C.admin.cookie)).statusCode).toBe(allowedStatus);
@@ -111,7 +123,7 @@ describe.each([
     // Strongest key wins once: branch+own on branch R does not fall through to own for branch D.
     expect((await get(invoiceD.id, branchAndOwn.cookie)).statusCode).toBe(404);
     expect((await get(invoiceR.id, branchAndOwn.cookie)).statusCode).toBe(allowedStatus);
-    expect(await auditSince(h, C.clinicId, since)).toEqual([]);
+    expect(await invoiceAuditsSince(since)).toEqual([]);
   });
 
   it("denies an inactive assigned branch as 404", async () => {
@@ -139,16 +151,20 @@ describe.each([
     } finally {
       await h.owner`UPDATE memberships SET role_id = ${orig!.role_id}
         WHERE clinic_id = ${C.clinicId} AND id = ${C.desk.memberId}`;
+      await invalidate.clinicChanged(C.clinicId);
     }
 
+    const [branchRow] = await h.owner<{ id: string; created_at: string }[]>`
+      SELECT id, created_at::text FROM membership_branches
+      WHERE clinic_id = ${C.clinicId} AND membership_id = ${C.desk.memberId} AND branch_id = ${C.branchR}`;
     await h.owner`DELETE FROM membership_branches
       WHERE clinic_id = ${C.clinicId} AND membership_id = ${C.desk.memberId} AND branch_id = ${C.branchR}`;
     try {
       const res = await get(invoiceR.id, C.desk.cookie);
       expect([res.statusCode, res.json().code]).toEqual([404, "not_found"]);
     } finally {
-      await h.owner`INSERT INTO membership_branches (clinic_id, membership_id, branch_id)
-        VALUES (${C.clinicId}, ${C.desk.memberId}, ${C.branchR})`;
+      await h.owner`INSERT INTO membership_branches (clinic_id, id, membership_id, branch_id, created_at)
+        VALUES (${C.clinicId}, ${branchRow!.id}, ${C.desk.memberId}, ${C.branchR}, ${branchRow!.created_at}::timestamptz)`;
       await invalidate.clinicChanged(C.clinicId);
     }
   });
@@ -163,7 +179,7 @@ describe.each([
 
     const [memberState] = await h.owner<{ status: string }[]>`
       SELECT status FROM memberships WHERE id = ${C.admin.memberId}`;
-    await h.owner`UPDATE memberships SET status = 'inactive' WHERE id = ${C.admin.memberId}`;
+    await h.owner`UPDATE memberships SET status = 'deactivated' WHERE id = ${C.admin.memberId}`;
     await invalidate.clinicChanged(C.clinicId);
     try {
       const res = await get(invoiceD.id, C.admin.cookie);
@@ -209,6 +225,7 @@ describe.each([
     await invalidate.clinicChanged(C.clinicId);
     const inactiveRoleRes = await get(invoiceD.id, roleMember.cookie);
     expect([inactiveRoleRes.statusCode, inactiveRoleRes.json().code]).toEqual([403, "forbidden"]);
-    expect(await auditSince(h, C.clinicId, since)).toEqual([]);
+    // Filter to invoice rows so fixture calls (setModule/customRole/memberOn) do not trigger false failures.
+    expect(await invoiceAuditsSince(since)).toEqual([]);
   });
 });

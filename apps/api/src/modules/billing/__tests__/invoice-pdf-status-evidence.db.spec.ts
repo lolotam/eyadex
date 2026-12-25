@@ -15,11 +15,14 @@ import {
   clearStatusRateKeys,
   openStatusHarness,
   readGeneration,
+  redisDbUrl,
   seedCompleteBundle,
   seedJob,
   statusGet,
 } from "./invoice-pdf-status-fixtures.ts";
 
+// P5: uses Redis logical database 2 to avoid cross-file limiter interference.
+const REDIS_URL = redisDbUrl(2);
 const RENDERER = "test-v1";
 let h: Harness;
 let C: FinanceClinic;
@@ -35,16 +38,24 @@ const gen = () =>
     invoiceId: invoice.id,
   });
 
-const getStatus = (id = invoice.id, query = "", payload?: string) =>
+const getStatus = (
+  id = invoice.id,
+  query = "",
+  payload?: string,
+  extraHeaders?: Record<string, string>,
+) =>
   statusGet(h, `/v1/invoices/${id}/pdf/status${query}`, {
     cookie: C.admin.cookie,
-    ...(payload === undefined ? {} : { payload, headers: { "content-type": "application/json" } }),
+    ...(payload === undefined
+      ? {}
+      : { payload, headers: { "content-type": "application/json", ...extraHeaders } }),
+    ...(payload === undefined && extraHeaders !== undefined ? { headers: extraHeaders } : {}),
   });
 
 beforeAll(async () => {
-  redis = new Redis(process.env["EYADEX_TEST_REDIS_URL"]!);
+  redis = new Redis(REDIS_URL);
   await clearStatusRateKeys(redis);
-  h = await openStatusHarness({ invoicePdfStatus: { rendererRevision: RENDERER } });
+  h = await openStatusHarness({ invoicePdfStatus: { rendererRevision: RENDERER } }, { REDIS_URL });
   const invalidate = h.app.get<AuthorizationInvalidator>(AUTHORIZATION_INVALIDATOR);
   C = await financeClinic(h, invalidate);
   await setPrefixes(h, C);
@@ -74,8 +85,8 @@ describe("invoice PDF status evidence rules (P5)", () => {
     });
     const [row] = await h.owner`
       SELECT j.status, j.ready_until = a.expires_at AS mirrored,
-             a.state AS artifact_state, u.state AS upload_state,
-             u.attempt = j.attempt AS attempt_ok, u.fence = j.fence AS fence_ok,
+             a.state AS "artifactState", u.state AS "uploadState",
+             u.attempt = j.attempt AS "attemptOk", u.fence = j.fence AS "fenceOk",
              u.writer_stopped_at IS NOT NULL AS stopped
       FROM invoice_pdf_jobs j
       JOIN invoice_pdf_artifacts a ON a.clinic_id = j.clinic_id AND a.job_id = j.id
@@ -84,10 +95,10 @@ describe("invoice PDF status evidence rules (P5)", () => {
     expect(row).toEqual({
       status: "ready",
       mirrored: true,
-      artifact_state: "ready",
-      upload_state: "published",
-      attempt_ok: true,
-      fence_ok: true,
+      artifactState: "ready",
+      uploadState: "published",
+      attemptOk: true,
+      fenceOk: true,
       stopped: true,
     });
   });
@@ -126,16 +137,14 @@ describe("invoice PDF status evidence rules (P5)", () => {
   });
 
   it("answers 503 pdf_render_failed for a ready job with no artifact", async () => {
-    await seedJob(h.owner, {
-      clinicId: C.clinicId,
-      invoiceId: invoice.id,
-      ...(await gen()),
-      status: "ready",
-    });
+    const g = await gen();
+    await seedJob(h.owner, { clinicId: C.clinicId, invoiceId: invoice.id, ...g, status: "ready" });
     const res = await getStatus();
-    expect(res.statusCode).toBe(503);
-    expect(res.json().code).toBe("pdf_render_failed");
-    expect(res.json().details).toBeUndefined();
+    expect([res.statusCode, res.json().code, res.json().details]).toEqual([
+      503,
+      "pdf_render_failed",
+      undefined,
+    ]);
   });
 
   it.each([
@@ -235,6 +244,7 @@ describe("invoice PDF status evidence rules (P5)", () => {
       status: "cancelled",
     });
     // Touching the older row advances its updated_at via 0078's clock trigger while created_at stays older.
+    // created_at is immutable under 0077's invoice_pdf_job_guard, so an id DESC tie-break cannot be seeded.
     await h.owner`UPDATE invoice_pdf_jobs SET error_code = 'superseded'
       WHERE clinic_id = ${C.clinicId} AND id = ${olderId}`;
     const res = await getStatus();
@@ -278,5 +288,12 @@ describe("invoice PDF status evidence rules (P5)", () => {
     expect(body.statusCode).toBe(400);
     expect(body.json().code).toBe("validation");
     expect(body.body).not.toContain("echoed");
+
+    // Chunked GET body (transfer-encoding without content-length) must also be refused before reading.
+    const chunked = await getStatus(invoice.id, "", undefined, {
+      "transfer-encoding": "chunked",
+    });
+    expect(chunked.statusCode).toBe(400);
+    expect(chunked.json().code).toBe("validation");
   });
 });

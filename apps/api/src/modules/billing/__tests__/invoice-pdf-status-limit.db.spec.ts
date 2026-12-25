@@ -14,23 +14,27 @@ import {
   clearStatusRateKeys,
   listStatusRateKeys,
   openStatusHarness,
+  redisDbUrl,
   statusGet,
 } from "./invoice-pdf-status-fixtures.ts";
 
-// P7: enabled status route limiter (60/min per user in clinic, 600/min per clinic).
+// P7: enabled status route limiter (60/min per user in clinic, 600/min per clinic), Redis DB 4.
+const REDIS_URL = redisDbUrl(4);
 let h: Harness;
 let C: FinanceClinic;
 let invoice: { id: string; number: string };
+let invoiceR: { id: string; number: string };
 let redis: Redis;
 
 beforeAll(async () => {
-  redis = new Redis(process.env["EYADEX_TEST_REDIS_URL"]!);
+  redis = new Redis(REDIS_URL);
   await clearStatusRateKeys(redis);
-  h = await openStatusHarness({ invoicePdfStatus: { rendererRevision: "test-v1" } });
+  h = await openStatusHarness({ invoicePdfStatus: { rendererRevision: "test-v1" } }, { REDIS_URL });
   const invalidate = h.app.get<AuthorizationInvalidator>(AUTHORIZATION_INVALIDATOR);
   C = await financeClinic(h, invalidate);
   await setPrefixes(h, C);
   invoice = await manualInvoice(h, C.admin.cookie, await patientIn(h, C, C.branchD), C.branchD);
+  invoiceR = await manualInvoice(h, C.admin.cookie, await patientIn(h, C, C.branchR), C.branchR);
 });
 
 beforeEach(async () => {
@@ -61,10 +65,10 @@ describe("invoice PDF status rate limiter (P7)", () => {
     expect(retryAfter).toBeGreaterThanOrEqual(1);
     expect(retryAfter).toBeLessThanOrEqual(60);
 
-    const otherMember = await statusGet(h, `/v1/invoices/${invoice.id}/pdf/status`, {
+    const otherMember = await statusGet(h, `/v1/invoices/${invoiceR.id}/pdf/status`, {
       cookie: C.desk.cookie,
     });
-    expect(otherMember.statusCode).toBe(404);
+    expect(otherMember.statusCode).toBe(200);
   });
 
   it("uses only the invoice-pdf-status label and stores HMAC keys without raw ids", async () => {

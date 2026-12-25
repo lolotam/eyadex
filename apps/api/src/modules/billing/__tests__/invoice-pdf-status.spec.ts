@@ -272,8 +272,10 @@ describe("InvoicePdfStatusReads orchestration with fakes (P1)", () => {
       "headerPeek",
       "state",
       "access",
+      "ownVisible",
+      "access",
     ]);
-    expect(readsCount).toBe(3);
+    expect(readsCount).toBe(4);
   });
 
   it("denies when the post-ownVisible access check sees revocation even though ownVisible returned true", async () => {

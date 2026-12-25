@@ -21,6 +21,20 @@ const required = (name: string): string => {
   return value;
 };
 
+// Generated once per spec file so every app opened inside that file accepts the same session cookies.
+const FILE_SECRETS = {
+  BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+  OUTBOX_SEAL_KEY: randomBytes(32).toString("base64"),
+  MAIL_PROVIDER_SEAL_KEY: randomBytes(32).toString("base64"),
+} as const;
+
+/** Returns EYADEX_TEST_REDIS_URL pointed at its own logical database index (1..15). */
+export function redisDbUrl(index: number): string {
+  const url = new URL(required("EYADEX_TEST_REDIS_URL"));
+  url.pathname = `/${index}`;
+  return url.toString();
+}
+
 /** Opens a full clinic API harness supporting optional invoicePdfStatus and invoicePdf overrides. */
 export async function openStatusHarness(
   deps: Partial<Pick<AppDependencies, "invoicePdf">> & {
@@ -32,13 +46,13 @@ export async function openStatusHarness(
     APP_URL: APP,
     PLATFORM_URL: "https://platform.eyadex.test",
     AUTH_DATABASE_URL: required("EYADEX_TEST_AUTH_URL"),
-    BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+    BETTER_AUTH_SECRET: FILE_SECRETS.BETTER_AUTH_SECRET,
     TRUST_PROXY_HOPS: "0",
     REDIS_URL: required("EYADEX_TEST_REDIS_URL"),
     DATABASE_URL: required("EYADEX_TEST_APP_URL"),
     PLATFORM_DATABASE_URL: required("EYADEX_TEST_PLATFORM_URL"),
-    OUTBOX_SEAL_KEY: randomBytes(32).toString("base64"),
-    MAIL_PROVIDER_SEAL_KEY: randomBytes(32).toString("base64"),
+    OUTBOX_SEAL_KEY: FILE_SECRETS.OUTBOX_SEAL_KEY,
+    MAIL_PROVIDER_SEAL_KEY: FILE_SECRETS.MAIL_PROVIDER_SEAL_KEY,
     ...MEDICAL_KEYS,
     ...env,
   });
@@ -105,14 +119,14 @@ export async function readGeneration(
   const [row] = await owner<
     {
       version: number;
-      clinic_rev: string;
-      branch_rev: string;
-      patient_rev: string;
+      clinicRev: string;
+      branchRev: string;
+      patientRev: string;
     }[]
   >`SELECT i.version,
-      c.pdf_display_revision::text AS clinic_rev,
-      b.pdf_display_revision::text AS branch_rev,
-      p.pdf_display_revision::text AS patient_rev
+      c.pdf_display_revision::text AS "clinicRev",
+      b.pdf_display_revision::text AS "branchRev",
+      p.pdf_display_revision::text AS "patientRev"
     FROM invoices i
     JOIN clinics c ON c.id = i.clinic_id
     JOIN branches b ON b.clinic_id = i.clinic_id AND b.id = ${ids.branchId}
@@ -121,35 +135,19 @@ export async function readGeneration(
   if (!row) throw new Error(`invoice ${ids.invoiceId} not found`);
   return {
     version: row.version,
-    revision: `${rendererRevision}:${row.clinic_rev}:${row.branch_rev}:${row.patient_rev}`,
+    revision: `${rendererRevision}:${row.clinicRev}:${row.branchRev}:${row.patientRev}`,
   };
 }
 
 export async function clearInvoiceJobs(owner: Sql, clinicId: string, invoiceId: string) {
+  // No trigger on the three ledger tables fires on DELETE (0077/0078 are BEFORE INSERT/UPDATE only),
+  // so deleting in FK order avoids SHARE ROW EXCLUSIVE locks from ALTER TABLE ... DISABLE TRIGGER.
   await owner.begin(async (tx) => {
-    for (const [table, trigger] of [
-      ["invoice_pdf_jobs", "invoice_pdf_job_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_lifecycle"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_cleanup_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_deleted"],
-      ["invoice_pdf_artifacts", "invoice_pdf_artifact_deleted"],
-    ] as const)
-      await tx.unsafe(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
     await tx`DELETE FROM invoice_pdf_artifacts WHERE clinic_id = ${clinicId} AND job_id IN
       (SELECT id FROM invoice_pdf_jobs WHERE clinic_id = ${clinicId} AND invoice_id = ${invoiceId})`;
     await tx`DELETE FROM invoice_pdf_upload_attempts WHERE clinic_id = ${clinicId} AND job_id IN
       (SELECT id FROM invoice_pdf_jobs WHERE clinic_id = ${clinicId} AND invoice_id = ${invoiceId})`;
     await tx`DELETE FROM invoice_pdf_jobs WHERE clinic_id = ${clinicId} AND invoice_id = ${invoiceId}`;
-    for (const [table, trigger] of [
-      ["invoice_pdf_jobs", "invoice_pdf_job_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_lifecycle"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_cleanup_guard"],
-      ["invoice_pdf_upload_attempts", "invoice_pdf_upload_deleted"],
-      ["invoice_pdf_artifacts", "invoice_pdf_artifact_deleted"],
-    ] as const)
-      await tx.unsafe(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
   });
 }
 
@@ -255,15 +253,15 @@ export async function seedCompleteBundle(
     (clinic_id, id, job_id, upload_id, state, cipher_key_version, byte_length, published_at, expires_at)
     VALUES (${input.clinicId}, ${artifactId}, ${jobId}, ${uploadId}, 'ready', 1, 2048,
       clock_timestamp(), clock_timestamp() + interval '24 hours')`;
-  const [artifact] = await owner<{ expires_at: string }[]>`
-    SELECT expires_at::text FROM invoice_pdf_artifacts WHERE clinic_id = ${input.clinicId} AND id = ${artifactId}`;
   const offset = input.readyUntilOffsetMicros ?? 0;
+  // Copy expires_at inside SQL so microseconds never round-trip through JS or text formatting.
   await owner.unsafe(
     `UPDATE invoice_pdf_jobs SET status = 'ready', clinic_slot = NULL,
       lease_token = NULL, lease_until = NULL, deadline_at = NULL, next_attempt_at = NULL,
-      ready_until = $1::timestamptz + ($2 * interval '1 microsecond')
-      WHERE clinic_id = $3 AND id = $4`,
-    [artifact!.expires_at, offset, input.clinicId, jobId],
+      ready_until = (SELECT a.expires_at FROM invoice_pdf_artifacts a
+        WHERE a.clinic_id = $1 AND a.id = $2) + ($3 * interval '1 microsecond')
+      WHERE clinic_id = $1 AND id = $4`,
+    [input.clinicId, artifactId, offset, jobId],
   );
   const uploadState = input.uploadState ?? "published";
   const writerStopped = input.writerStopped ?? true;
