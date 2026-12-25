@@ -52,16 +52,24 @@ line="python3"
 for arg in "$@"; do line="${line}|$(encode "$arg")"; done
 printf '%s\n' "$line" >>"$STUB_LOG"
 
+if [ "${1:-}" = "db/tests/pdf-ledger-role-preflight.py" ]; then
+  # Mirrors db/tests/pdf-ledger-role-preflight.py:8-9 (refuses to run without opt-in).
+  if [ "${PDF_PROOF_ROLE_PREFLIGHT:-}" != "1" ]; then
+    printf 'PDF_PROOF_ROLE_PREFLIGHT=1 requires an isolated disposable cluster\n' >&2
+    exit 1
+  fi
+fi
 if [ "${1:-}" = "db/tests/pdf-ledger-role-preflight.py" ] && [ "${STUB_PYTHON_OK_ALREADY_EXISTS:-}" = "1" ]; then
-  printf 'ERROR:  database "eyadex_pdf_role_preflight" already exists\n' >&2
+  printf "AssertionError: {'role': 'eyadex_owner', 'sql': 'CREATE DATABASE eyadex_pdf_role_preflight', 'exit': 3, 'stdout': '', 'stderr': 'ERROR:  database \"eyadex_pdf_role_preflight\" already exists\\\\n'}\n" >&2
   exit 0
 fi
 if [ -n "${STUB_FAIL_PYTHON:-}" ] && [ "${1:-}" = "$STUB_FAIL_PYTHON" ]; then
   printf 'python3: stub stdout for %s\n' "$1"
   if [ "$1" = "db/tests/pdf-ledger-role-preflight.py" ] && [ "${STUB_PYTHON_ALREADY_EXISTS:-}" = "1" ]; then
-    printf 'ERROR:  database "eyadex_pdf_role_preflight" already exists\n' >&2
+    # Matches the AssertionError line in i198b-real-final.log (not a bare leading ERROR:).
+    printf "AssertionError: {'role': 'eyadex_owner', 'sql': 'CREATE DATABASE eyadex_pdf_role_preflight', 'exit': 3, 'stdout': '', 'stderr': 'ERROR:  database \"eyadex_pdf_role_preflight\" already exists\\\\n'}\n" >&2
   else
-    printf 'python3: stub failure for %s\n' "$1" >&2
+    printf "AssertionError: {'role': 'eyadex_owner', 'sql': 'SELECT 1', 'exit': 1, 'stdout': '', 'stderr': 'ERROR:  stub failure for %s\\\\n'}\n" "$1" >&2
   fi
   exit 1
 fi

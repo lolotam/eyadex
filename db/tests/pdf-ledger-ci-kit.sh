@@ -70,6 +70,8 @@ check_point_2() {
 }
 
 check_point_3() {
+  local over_63
+  over_63="$(printf 'a%.0s' {1..63})pdfx"
   local -a bad_names=(
     "eyadex_other"
     "eyadex_Pdf_proof"
@@ -77,6 +79,9 @@ check_point_3() {
     "1eyadex_pdf_proof"
     "eyadex-pdf-proof"
     $'eyadex_pdf_proof\n'
+    "eyadex_pdf_role_preflight"
+    "eyadex_pdf_rollback"
+    "$over_63"
   )
   local idx=0 bad log out
   for bad in "${bad_names[@]}"; do
@@ -91,7 +96,32 @@ check_point_3() {
       fail_point "3 (invalid db name)" "exited non-zero without a message for <${bad//$'\n'/\\n}>"; return
     fi
   done
-  pass "3 (PDF_PROOF_DROP_LEFTOVERS=1 rejects all 6 invalid database names before any docker call)"
+  pass "3 (PDF_PROOF_DROP_LEFTOVERS=1 rejects 6 invalid, 2 reserved, and >63-byte names before docker)"
+}
+
+check_point_3b() {
+  local db log="$work/p3b.log" out="$work/p3b.out" exp="$work/p3b.exp" rest="$work/p3b.rest" diff_msg="" total i=1 target actual_line
+  db="$(printf 'a%.0s' {1..59})_pdf"
+  expected_base_calls "$db" >"$exp"
+  if ! run_runner "$log" "$out" "$db" "" "PDF_PROOF_DROP_LEFTOVERS=1"; then
+    fail_point "3b (63-byte db name)" "rejected valid 63-byte name: $(tr '\n' ' ' <"$out")"; return
+  fi
+  total=$(wc -l <"$log" | tr -d ' ')
+  if [ "$total" -ne 14 ]; then
+    fail_point "3b (63-byte db name)" "expected 14 calls (3 dropdb + 11 base), got $total"; return
+  fi
+  for target in eyadex_pdf_role_preflight "$db" eyadex_pdf_rollback; do
+    actual_line=$(sed -n "${i}p" "$log")
+    if ! check_dropdb_call "$actual_line" "$target"; then
+      fail_point "3b (63-byte db name)" "line $i: expected dropdb for $target, got <$actual_line>"; return
+    fi
+    i=$((i + 1))
+  done
+  sed -n '4,$p' "$log" >"$rest"
+  if ! diff_msg=$(first_diff "$exp" "$rest"); then
+    fail_point "3b (63-byte db name)" "after dropdb: $diff_msg"; return
+  fi
+  pass "3b (PDF_PROOF_DROP_LEFTOVERS=1 accepts a valid 63-byte name containing pdf)"
 }
 
 check_point_4() {
@@ -173,7 +203,7 @@ check_point_6() {
 check_point_7a() {
   local db="eyadex_pdf_role_preflight" script="db/tests/pdf-ledger-role-preflight.py"
   local log="$work/p7a.log" out="$work/p7a.out" calls line1
-  local err_text="ERROR:  database \"${db}\" already exists"
+  local err_text="AssertionError: {'role': 'eyadex_owner', 'sql': 'CREATE DATABASE ${db}', 'exit': 3, 'stdout': '', 'stderr': 'ERROR:  database \"${db}\" already exists\\n'}"
   local out_text="python3: stub stdout for ${script}"
   if run_runner "$log" "$out" "$default_db" "$db" \
     "STUB_FAIL_PYTHON=$script" "STUB_PYTHON_ALREADY_EXISTS=1"; then
@@ -203,7 +233,7 @@ check_point_7a() {
 check_point_7b() {
   local db="eyadex_pdf_role_preflight" script="db/tests/pdf-ledger-role-preflight.py"
   local log="$work/p7b.log" out="$work/p7b.out" calls line1
-  local err_text="python3: stub failure for ${script}"
+  local err_text="AssertionError: {'role': 'eyadex_owner', 'sql': 'SELECT 1', 'exit': 1, 'stdout': '', 'stderr': 'ERROR:  stub failure for ${script}\\n'}"
   local out_text="python3: stub stdout for ${script}"
   # Pass db in STUB_EXISTING_DBS to confirm existence alone does not trigger the hint.
   if run_runner "$log" "$out" "$default_db" "$db" "STUB_FAIL_PYTHON=$script"; then
@@ -254,6 +284,7 @@ check_point_7c() {
 check_point_1
 check_point_2
 check_point_3
+check_point_3b
 check_point_4
 check_point_4b
 check_point_5
@@ -263,7 +294,7 @@ check_point_7b
 check_point_7c
 
 if [ "$failures" -ne 0 ]; then
-  printf 'pdf-ledger-ci-kit: %d/10 checks failed\n' "$failures" >&2
+  printf 'pdf-ledger-ci-kit: %d/11 checks failed\n' "$failures" >&2
   exit 1
 fi
-printf 'pdf-ledger-ci-kit: all 10 checks passed\n'
+printf 'pdf-ledger-ci-kit: all 11 checks passed\n'
