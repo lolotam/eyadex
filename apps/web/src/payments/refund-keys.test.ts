@@ -29,14 +29,27 @@ describe("refund idempotency keys (PR #116 review)", () => {
     expect(keys.keyOf("inv", receipt, { ...body, amountMinor: "500" })).not.toBe(first);
   });
 
-  it("holds one key per invoice and source, and drops it only on success", () => {
+  it("holds one key per invoice and source, and drops only the confirmed request", () => {
     const { result } = renderHook(() => useRefundKeys());
     const k = result.current;
     const a = k.keyOf("inv", receipt, body);
     expect(k.keyOf("other", receipt, body)).not.toBe(a);
     expect(k.keyOf("inv", { kind: "credit", capMinor: "1" }, body)).not.toBe(a);
-    k.drop("inv", receipt);
+    k.drop("inv", receipt, body);
     expect(k.keyOf("inv", receipt, body)).not.toBe(a);
+  });
+
+  it("keeps A's key when B changes amount (uncertain or succeeded) and drops only B", () => {
+    const { result } = renderHook(() => useRefundKeys());
+    const k = result.current;
+    const bodyB = { ...body, amountMinor: "500" };
+    const keyA = k.keyOf("inv", receipt, body);
+    const keyB = k.keyOf("inv", receipt, bodyB);
+    expect(keyB).not.toBe(keyA);
+    expect(k.keyOf("inv", receipt, body)).toBe(keyA);
+    k.drop("inv", receipt, bodyB);
+    expect(k.keyOf("inv", receipt, body)).toBe(keyA);
+    expect(k.keyOf("inv", receipt, bodyB)).not.toBe(keyB);
   });
 });
 

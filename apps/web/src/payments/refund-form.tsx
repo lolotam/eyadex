@@ -33,7 +33,8 @@ type Props = {
   source: RefundSource;
   methods: PaymentMethod[];
   keyOf: (request: unknown) => string;
-  onDone: () => void;
+  /** Called with the request that was confirmed, so that key and only that key is released. */
+  onDone: (request: CreateRefundRequest) => void;
   onFailed?: () => void;
   onPendingChange?: (pending: boolean) => void;
 };
@@ -58,9 +59,9 @@ export function RefundForm(props: Props) {
   const save = useMutation({
     mutationFn: (body: CreateRefundRequest) =>
       api.payments.refund(persona, invoice.id, body, keyOf(body)),
-    onSuccess: (answer) => {
+    onSuccess: (answer, body) => {
       toast.success(t("payments.refund.done"), { description: answer.refund.refundNumber });
-      onDone();
+      onDone(body);
     },
     onError: (e) => {
       form.setError("root", { message: tDynamic(`errors.${errorKeyOf(e)}`) });
