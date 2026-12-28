@@ -74,10 +74,14 @@ export class ClinicFinanceSettings {
 
   /**
    * لوجو جديد (PNG أو JPEG لحد 1 ميجا، النوع من البايتات نفسها) بمفتاح جديد؛ القديم بيفضل في الـ bucket.
+   * الرفع بيتعمل بشرط إن المفتاح لسه مش موجود: المخزن لوحده بيرفض يكتب فوق مفتاح موجود، فاللوجو
+   * اللي فاتورة اتطبعت بيه عمره ما يتغير من تحتها (proof 7 في
+   * `docs/specs/invoice-pdf-storage-and-activation.md` §3.4).
    *
    * @param actor الفاعل (شايل `update:clinic_settings:clinic`)
    * @param bytes الصورة
    * @returns الإعدادات بعد الحفظ
+   * @throws BlobStoreAnswerError لو المفتاح موجود خلاص؛ ساعتها العيادة بتفضل على لوجوها القديم
    */
   async setLogo(actor: BillingActor, bytes: Buffer): Promise<FinanceSettings> {
     if (bytes.length === 0 || bytes.length > LOGO_MAX_BYTES || logoType(bytes) === null) {
@@ -85,7 +89,7 @@ export class ClinicFinanceSettings {
     }
     const key = `clinic/${actor.clinicId}/logo/${this.deps.ids.newId()}`;
     // The bucket first: a failed upload leaves the clinic on its old logo, never on a missing key.
-    await this.deps.blobs.put(key, bytes);
+    await this.deps.blobs.put(key, bytes, { onlyIfAbsent: true });
     return this.deps.db.withTenant(actor.clinicId, async (tx) => {
       await setLogoKey(tx, actor.clinicId, key, this.deps.clock.now());
       await this.audit(tx, actor, "clinic.logo_set", "clinic", actor.clinicId, {
