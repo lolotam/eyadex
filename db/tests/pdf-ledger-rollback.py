@@ -1,10 +1,12 @@
 """Rollback-only isolation must not consume or lock live admission capacity."""
 import concurrent.futures
 import importlib.util
-import json
 from pathlib import Path
 import subprocess
+import sys
 
+# No bytecode cache: a run refused for a missing target leaves nothing behind, not even a __pycache__.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('proof', Path(__file__).with_name('pdf-ledger-proof.py'))
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
@@ -50,4 +52,4 @@ def proof():
 try:
     proof()
 finally:
-    (p.OUT/'rollback.json').write_text(json.dumps(p.results,indent=2),encoding='utf-8')
+    p.evidence('rollback.json')

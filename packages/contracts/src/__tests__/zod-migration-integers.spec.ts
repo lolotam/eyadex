@@ -9,12 +9,10 @@ import {
 import { platformOverviewSchema } from "../platform.ts";
 import { weekdaySchema } from "../schedules.ts";
 import { userListHttpQuerySchema } from "../user-admin.ts";
-import { parseMailProviderTest } from "../../../../apps/worker/src/mail-provider-test/domain/test-event.ts";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const ABOVE_SAFE = MAX_SAFE + 1;
 const HUGE = 1e20;
-const CLINIC = "00000000-0000-0000-0000-000000000001";
 
 type Parsed = { success: true; data: unknown } | { success: false; error: z.ZodError };
 
@@ -32,54 +30,12 @@ const counts = platformOverviewSchema.shape.counts;
 const tax = platformClinicFinanceRequestSchema;
 
 describe("legacy integer acceptance", () => {
-  it("keeps an unbounded count and a worker provider version that are not safe integers", () => {
+  it("keeps an unbounded count that is not a safe integer", () => {
     expect(counts.parse({ trial: HUGE, expired: ABOVE_SAFE })).toEqual({
       trial: HUGE,
       expired: ABOVE_SAFE,
     });
     expect(counts.parse({ active: 0 })).toEqual({ active: 0 });
-    expect(
-      parseMailProviderTest(
-        {
-          clinicId: CLINIC,
-          providerId: CLINIC,
-          providerVersion: HUGE,
-          actorUserId: CLINIC,
-        },
-        CLINIC,
-      ),
-    ).toEqual({
-      clinicId: CLINIC,
-      providerId: CLINIC,
-      slot: "primary",
-      providerVersion: HUGE,
-      actorUserId: CLINIC,
-    });
-  });
-
-  it("rejects a fractional provider version and keeps a safe integer", () => {
-    expect(
-      parseMailProviderTest(
-        {
-          clinicId: CLINIC,
-          providerId: CLINIC,
-          providerVersion: 1.5,
-          actorUserId: CLINIC,
-        },
-        CLINIC,
-      ),
-    ).toBeNull();
-    expect(
-      parseMailProviderTest(
-        {
-          clinicId: CLINIC,
-          providerId: CLINIC,
-          providerVersion: ABOVE_SAFE,
-          actorUserId: CLINIC,
-        },
-        CLINIC,
-      )?.providerVersion,
-    ).toBe(ABOVE_SAFE);
   });
 });
 

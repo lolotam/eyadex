@@ -1,12 +1,14 @@
 """Monotonic cleanup, server artifact lifetime and post-lock deadlines."""
 import concurrent.futures
 import importlib.util
-import json
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
+# No bytecode cache: a run refused for a missing target leaves nothing behind, not even a __pycache__.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('transitions', Path(__file__).with_name('pdf-ledger-transitions.py'))
 t = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(t)
@@ -101,4 +103,4 @@ try:
     expired_after_lock()
     print('PASS: no lifecycle resurrection, fixed 24h lifetime, expired claims/uploads and post-lock expiry rejected')
 finally:
-    (p.OUT/'lifecycle.json').write_text(json.dumps(p.results,indent=2),encoding='utf-8')
+    p.evidence('lifecycle.json')

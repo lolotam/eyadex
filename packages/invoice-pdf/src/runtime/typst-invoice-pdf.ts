@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import type { InvoicePdfModel } from "../index.ts";
-import { MemoryPdfProcess, PdfProcessError } from "./pdf-process.ts";
+import { MemoryPdfProcess, PdfCleanupError, PdfProcessError } from "./pdf-process.ts";
 import type { PdfProcessLimits } from "./pdf-process.ts";
 import { assertPdfDumpPolicy } from "./pdf-dump-policy.ts";
 import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./typst-pdf-types.ts";
@@ -8,6 +8,11 @@ import type { PreparedPdfLogo, PreparePdfLogo, TypstPdfRuntimePaths } from "./ty
 /** ينسق طباعة النموذج داخل حدود التشغيل الثابتة. */
 export class TypstInvoicePdfRenderer {
   private readonly process: MemoryPdfProcess;
+
+  /** يظل التوقف نهائيًا حتى لو اكتمل مستند آخر بنجاح. */
+  get retired(): boolean {
+    return this.process.retired;
+  }
 
   /** يقبل مسارات نشر موثوقة ومطلقة فقط، مع حدود تشغيل اختيارية تحت السقف. */
   constructor(
@@ -29,6 +34,10 @@ export class TypstInvoicePdfRenderer {
       return await this.process.runPrepared(async () => {
         const logo: PreparedPdfLogo | null | undefined = await prepareLogo?.();
         try {
+          // #195: both values become arguments of the child process, where a NUL byte ends or splits
+          // a path, so a relative root, a multi-segment name or a NUL byte in either is refused
+          // here, inside the same try, so the logo is disposed exactly once and never twice.
+          if (logo) assertUsableLogo(logo);
           return {
             binary: process.execPath,
             args: [
@@ -47,7 +56,12 @@ export class TypstInvoicePdfRenderer {
             ...(logo ? { dispose: logo.dispose } : {}),
           };
         } catch (error) {
-          await logo?.dispose();
+          try {
+            await logo?.dispose();
+          } catch {
+            // Cleanup that cannot be confirmed must retire the renderer.
+            throw new PdfCleanupError();
+          }
           throw error;
         }
       });
@@ -64,4 +78,21 @@ export class TypstInvoicePdfRenderer {
       throw error;
     }
   }
+}
+
+/** One path segment only: no separator and not empty; the two special directory names are refused below. */
+const SINGLE_SEGMENT = /^[^/\\]+$/;
+
+/** A logo the child may open: an absolute private root and a single-segment name, both free of NUL bytes. */
+function assertUsableLogo(logo: PreparedPdfLogo): void {
+  const usable =
+    typeof logo.root === "string" &&
+    isAbsolute(logo.root) &&
+    typeof logo.name === "string" &&
+    SINGLE_SEGMENT.test(logo.name) &&
+    logo.name !== "." &&
+    logo.name !== ".." &&
+    !logo.root.includes("\u0000") &&
+    !logo.name.includes("\u0000");
+  if (!usable) throw new PdfProcessError("pdf_render_failed");
 }

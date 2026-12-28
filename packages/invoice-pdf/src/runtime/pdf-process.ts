@@ -57,6 +57,11 @@ export class MemoryPdfProcess {
   private readonly queue: Waiter[] = [];
   readonly limits: PdfProcessLimits;
 
+  /** Unconfirmed cleanup permanently closes admission, independently of each document's result. */
+  get retired(): boolean {
+    return this.unavailable;
+  }
+
   constructor(limits: Partial<PdfProcessLimits> = {}) {
     // A frozen copy: the constructor validates these bounds, so no later write may bypass them.
     // An explicitly undefined key keeps its default instead of failing the merge.

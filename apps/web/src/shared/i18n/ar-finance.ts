@@ -6,6 +6,8 @@ export const arReportExportErrors: Strings<typeof enReportExportErrors> = {
   report_range_too_long: "الفترة المطلوبة أطول من المسموح.",
   export_busy: "التصدير مشغول حاليًا؛ حاول مرة تانية بعد شوية.",
   export_amount_too_large: "المبلغ أكبر من دقة ملف CSV؛ صدّر Excel بدل CSV.",
+  pdf_pending: "ملف PDF قيد التجهيز؛ حاول بعد لحظات.",
+  pdf_request_required: "اطلب نسخة PDF جديدة للفاتورة.",
 };
 
 export const arFinance: Strings<typeof enFinance> = {

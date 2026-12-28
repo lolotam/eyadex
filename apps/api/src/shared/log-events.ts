@@ -12,4 +12,7 @@ export const API_LOG_EVENTS = [
   "nest warning",
   // ADR-0005: Redis is down and the limited /auth routes fail closed with 503 — must stay readable.
   "rate limiter unavailable",
+  // ADR-0044: the invoice PDF reader could not remove its ciphertext spool; reads stay latched off
+  // until an operator restarts the API — the one line that tells them why every download answers 503.
+  "invoice pdf reader cleanup failed",
 ] as const;

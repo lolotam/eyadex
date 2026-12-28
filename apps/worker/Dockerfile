@@ -7,8 +7,9 @@
 # The invoice PDF toolchain is the API's own recipe (apps/api/assets/invoice-pdf/build-native.sh) and the
 # asset files are copied from the same repository paths, so nothing is duplicated in the repository. The
 # deploy bundle carries no assets — apps/worker's `files` is ["dist"] — so the runtime stage copies them.
-# Stop grace period: the orchestrator's must exceed SHUTDOWN_WATCHDOG_MS = 45000 ms (apps/worker/src/worker.ts),
-# e.g. 60 s, or it kills the process before the clean exit 0 (ADR-0015).
+# Stop grace period: the orchestrator's must exceed the shutdown watchdog (apps/worker/src/shared/
+# worker-shutdown.ts): 45000 ms with invoice PDFs disabled (e.g. a 60 s grace, ADR-0015), and 90000 ms
+# with them enabled, which needs an externally verified stop grace above 90 s before activation (ADR-0043).
 
 # Native ABI matches the runtime base; build-native.sh pins and checksums the sources it downloads.
 FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS pdf-tools

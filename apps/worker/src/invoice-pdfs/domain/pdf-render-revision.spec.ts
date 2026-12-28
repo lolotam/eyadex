@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { pdfRenderRevisionMatches, pdfRenderRevisions } from "./pdf-render-revision.ts";
+import {
+  pdfRenderRevisionMatches,
+  pdfRenderRevisions,
+  pdfRendererPrefix,
+} from "./pdf-render-revision.ts";
 
 const CANONICAL = "typst:12:34:56";
 const REVISIONS = { clinic: "12", branch: "34", patient: "56" } as const;
@@ -85,5 +89,22 @@ describe("pdfRenderRevisionMatches", () => {
     expect(
       pdfRenderRevisionMatches(atLength(257), { clinic: "1", branch: "1", patient: "1" }),
     ).toBe(false);
+  });
+});
+
+describe("pdfRendererPrefix", () => {
+  it("returns the text before the first colon for canonical revisions", () => {
+    expect(pdfRendererPrefix(CANONICAL)).toBe("typst");
+    expect(pdfRendererPrefix("typst-0.15.1:12:34:56")).toBe("typst-0.15.1");
+    expect(pdfRendererPrefix("r_1.2-a:1:1:1")).toBe("r_1.2-a");
+  });
+
+  it.each(MALFORMED)("refuses the malformed value %j", (value) => {
+    expect(() => pdfRendererPrefix(value)).toThrow(TypeError);
+  });
+
+  it("accepts exactly the column length and refuses one character more", () => {
+    expect(pdfRendererPrefix(atLength(256))).toBe("t".repeat(256 - SUFFIX.length));
+    expect(() => pdfRendererPrefix(atLength(257))).toThrow(TypeError);
   });
 });

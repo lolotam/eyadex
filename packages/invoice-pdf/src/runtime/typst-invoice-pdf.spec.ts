@@ -100,6 +100,28 @@ describe("shared Typst orchestration", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
+  it("retires the renderer when logo cleanup rejects during serialization failure", async () => {
+    const dispose = vi.fn(async () => {
+      throw new Error("synthetic-disposal-failure");
+    });
+    const invalid = {
+      toJSON() {
+        throw new Error("synthetic-serialization-failure");
+      },
+    } as unknown as InvoicePdfModel;
+    const renderer = new TypstInvoicePdfRenderer(paths);
+    expect(renderer.retired).toBe(false);
+    await expect(
+      renderer.render(invalid, async () => ({
+        root: "/private",
+        name: "logo.png",
+        dispose,
+      })),
+    ).rejects.toBeInstanceOf(PdfCleanupError);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(renderer.retired).toBe(true);
+  });
+
   it("never prepares a logo after admission refusal", async () => {
     const logo = vi.fn();
     vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockRejectedValue(new Error("pdf_busy"));
@@ -164,6 +186,63 @@ describe("shared Typst orchestration", () => {
       exitCode: 21,
     });
   });
+
+  it("exposes retirement alongside the terminal bridge sentinel on the same call", async () => {
+    const run = MemoryPdfProcess.prototype.runPrepared;
+    vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(function (
+      this: MemoryPdfProcess,
+    ) {
+      return run.call(this, async () => ({
+        binary: process.execPath,
+        args: ["-e", "process.exit(21)"],
+        input: new Uint8Array(),
+        dispose: async () => {
+          throw new Error("synthetic disposal failure");
+        },
+      }));
+    });
+    const renderer = new TypstInvoicePdfRenderer(paths);
+    expect(renderer.retired).toBe(false);
+    await expect(renderer.render(model)).rejects.toMatchObject({
+      code: "pdf_size_limit",
+      exitCode: 21,
+    });
+    expect(renderer.retired).toBe(true);
+  });
+
+  it.each([
+    ["relative root", "private", "logo.png"],
+    ["empty name", "/private", ""],
+    ["dot name", "/private", "."],
+    ["parent name", "/private", ".."],
+    ["parent traversal", "/private", "../other.png"],
+    ["forward slash", "/private", "a/b.png"],
+    ["backslash", "/private", "a\\b.png"],
+    ["NUL in root", "/private\u0000/x", "logo.png"],
+    ["NUL in name", "/private", "logo.png\u0000extra"],
+    ["non-string root", 42 as unknown as string, "logo.png"],
+    ["non-string name", "/private", 42 as unknown as string],
+  ])(
+    "rejects a prepared logo with %s after disposing once without retiring (#195)",
+    async (_label, root, name) => {
+      const dispose = vi.fn(async () => {});
+      const renderer = new TypstInvoicePdfRenderer(paths);
+      let returnedJob = false;
+      vi.spyOn(MemoryPdfProcess.prototype, "runPrepared").mockImplementation(async (prepare) => {
+        await prepare();
+        returnedJob = true;
+        return new Uint8Array();
+      });
+      const failure = await renderer
+        .render(model, async () => ({ root, name, dispose }))
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PdfProcessError);
+      expect((failure as PdfProcessError).code).toBe("pdf_render_failed");
+      expect(returnedJob).toBe(false);
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(renderer.retired).toBe(false);
+    },
+  );
 
   it("leaves every other process rejection unchanged", async () => {
     const runPrepared = vi.spyOn(MemoryPdfProcess.prototype, "runPrepared");

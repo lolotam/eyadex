@@ -98,7 +98,7 @@ docker exec "$PG" sh -c "cd /tmp/eyadex-db-$SHA && PGUSER=eyadex PGDATABASE=eyad
 docker exec "$PG" sh -c "cd /tmp/eyadex-db-$SHA && for f in tests/*.sql; do echo \$f; PGUSER=eyadex PGDATABASE=eyadex psql -v ON_ERROR_STOP=1 -q -f \$f >/dev/null || exit 1; done"
 ```
 
-On a fresh database every file is pending; afterwards `--status` shows none pending and every
+On a fresh database every file is pending; afterwards `--status` shows none pending and every A production run follows [the lock window plan](production-migration-lock-plan.md): rehearsal, backup with a restore receipt, bounded lock waits.
 `tests/*.sql` passes (they roll back). On a later promotion, take `pg_dump -Fc` and
 `pg_dumpall --roles-only` first, exactly like production.
 
@@ -153,7 +153,7 @@ Expected for all four: `rolsuper = f`, `rolbypassrls = f`, `rolcanlogin = t`, `t
 
 - Same source and branch. Dockerfile path `apps/worker/Dockerfile`, context `.`.
 - **No domain.** Internal only.
-- **Stop grace period: 60 s** (60000000000 ns). The worker's own watchdog fires at 45 s (ADR-0015).
+- **Stop grace period: 60 s** (60000000000 ns) while `INVOICE_PDFS_ENABLED=false` (45 s watchdog, ADR-0015). Before enabling `INVOICE_PDFS_ENABLED=true`, raise and externally verify the orchestrator stop grace period above **90 s** (e.g. `120 s`) to exceed `EXTENDED_SHUTDOWN_WATCHDOG_MS` (ADR-0043).
 - Environment. Non-secret, set by the orchestrator:
 
   ```
@@ -240,19 +240,28 @@ Then, in a browser:
 
 ## 10. Secrets the owner pastes (names only)
 
-| Where                     | Secret                                                                     |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `eyadex-postgres-staging` | Postgres owner password; the four role passwords via `\password` (§3a)     |
-| `eyadex-redis-staging`    | Redis password                                                             |
-| `eyadex-api-staging`      | `DATABASE_URL`, `AUTH_DATABASE_URL`, `PLATFORM_DATABASE_URL`, `REDIS_URL`, |
-|                           | `BETTER_AUTH_SECRET`, `OUTBOX_SEAL_KEY`, `MAIL_PROVIDER_SEAL_KEY`          |
-| `eyadex-worker-staging`   | `DATABASE_URL`, `DISPATCHER_DATABASE_URL`, `PLATFORM_DATABASE_URL`,        |
-|                           | `OUTBOX_SEAL_KEY`,                                                         |
-|                           | `MAIL_PROVIDER_SEAL_KEY`, `RESEND_API_KEY`, optional `SMTP_PASSWORD`       |
-|                           | `INVOICE_LINK_SEAL_KEY` (finance F1, worker only)                          |
-| bootstrap (§8, stdin)     | the first platform account's password                                      |
+| Where                                            | Secret                                                                                                                                    |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `eyadex-postgres-staging`                        | Postgres owner password; the four role passwords via `\password` (§3a)                                                                    |
+| `eyadex-redis-staging`                           | Redis password                                                                                                                            |
+| `eyadex-api-staging`                             | `DATABASE_URL`, `AUTH_DATABASE_URL`, `PLATFORM_DATABASE_URL`, `REDIS_URL`,                                                                |
+|                                                  | `BETTER_AUTH_SECRET`, `OUTBOX_SEAL_KEY`, `MAIL_PROVIDER_SEAL_KEY`                                                                         |
+| `eyadex-worker-staging`                          | `DATABASE_URL`, `DISPATCHER_DATABASE_URL`, `PLATFORM_DATABASE_URL`,                                                                       |
+|                                                  | `OUTBOX_SEAL_KEY`,                                                                                                                        |
+|                                                  | `MAIL_PROVIDER_SEAL_KEY`, `RESEND_API_KEY`, optional `SMTP_PASSWORD`                                                                      |
+|                                                  | `INVOICE_LINK_SEAL_KEY` (finance F1, worker only)                                                                                         |
+| `eyadex-worker-staging` (invoice PDF, off today) | `INVOICE_PDF_BLOB_S3_ACCESS_KEY`, `INVOICE_PDF_BLOB_S3_SECRET_KEY`, `INVOICE_PDF_LOGO_S3_ACCESS_KEY`, `INVOICE_PDF_LOGO_S3_SECRET_KEY`    |
+| `eyadex-api-staging` (invoice PDF, off today)    | `INVOICE_PDF_READ_S3_ACCESS_KEY`, `INVOICE_PDF_READ_S3_SECRET_KEY`; the other invoice PDF names are not secrets and are in `.env.example` |
+| bootstrap (§8, stdin)                            | the first platform account's password                                                                                                     |
 
 Every value is new for staging. None is copied from, or derived from, a production value.
+
+Not in this table: the WhatsApp provider variables, because this runbook records no staging deployment
+of a provider. `.env.example` names them with their rules: `EVOLUTION_API_URL` and `EVOLUTION_API_KEY`
+(the API and the worker, with a dedicated Evolution container on the internal network),
+`EVOLUTION_WEBHOOK_URL` and `EVOLUTION_WEBHOOK_SECRET` (the API), and the four `META_*` names (the API,
+for Meta directly). Before the WhatsApp step of the launch checklist, choose the provider for staging,
+then add its secrets to this table.
 
 ## 11. Promotion, every time
 

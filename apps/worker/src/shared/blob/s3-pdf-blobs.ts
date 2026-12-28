@@ -1,8 +1,8 @@
 import { ConfigurationError } from "@eyadex/observability";
 import {
   DeleteObjectCommand,
-  HeadObjectCommand,
   GetBucketVersioningCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -23,6 +23,8 @@ export interface PdfS3Options {
 
 /** أخطاء العميل اللي مش دائمة: مهلة، تعارض، شرط مسبق فاشل، أو تحديد معدل. */
 const TRANSIENT_CLIENT_ERRORS = new Set([408, 409, 412, 429]);
+/** سقف عمليات التحكم القصيرة (metadata، HEAD، DELETE). */
+const CONTROL_TIMEOUT_MS = 30_000;
 const requireKey = (key: string) => {
   if (!isPdfStorageKey(key)) throw new TypeError("invalid_pdf_key");
 };
@@ -30,10 +32,20 @@ const statusOf = (e: unknown): number | undefined =>
   typeof e === "object" && e !== null
     ? (e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode
     : undefined;
-const absent = (e: unknown) => statusOf(e) === 404;
+/**
+ * رمز الخطأ اللي الـ SDK حلّله من جسم الرد. على `HEAD` مفيش جسم أصلًا، فالرمز بيفضل غير
+ * موجود سواء الغياب لمفتاح أو لمخزن؛ الغياب هناك بيتأكد من المخزن نفسه (`#confirmBucket`).
+ */
+const errorCode = (e: unknown): string | undefined =>
+  typeof e === "object" && e !== null && typeof (e as { Code?: unknown }).Code === "string"
+    ? (e as { Code: string }).Code
+    : undefined;
+/** غياب كائن: 404 من غير `NoSuchBucket`، اللي إعداد غلط مش غياب. */
+const absent = (e: unknown) => statusOf(e) === 404 && errorCode(e) !== "NoSuchBucket";
 /** سبب الفشل الثابت: الخطأ الدائم بيفضل مرئي بدل ما يبان كتعطّل مؤقت. */
 const causeOf = (e: unknown): PdfFailureCause => {
   if (e instanceof ConfigurationError) return "pdf_store_misconfigured";
+  if (errorCode(e) === "NoSuchBucket") return "pdf_store_misconfigured";
   const status = statusOf(e);
   if (
     status !== undefined &&
@@ -57,19 +69,31 @@ export class S3PdfBlobs implements PdfBlobStore {
       // Known-length ciphertext already has authenticated records/footer; avoid optional AWS chunk
       // trailers so compatible private stores receive the exact sealed object and ContentLength.
       requestChecksumCalculation: "WHEN_REQUIRED",
+      // The SDK would otherwise resubmit a PUT the server may have applied; one PUT per allocation
+      // means one wire request, whatever the answer was.
+      maxAttempts: 1,
       credentials: { accessKeyId: options.accessKey, secretAccessKey: options.secretKey },
     });
   }
 
-  /** Check metadata before claiming any job; suspending versioning cannot erase old versions. */
-  async verifyBucket(): Promise<void> {
+  /**
+   * Check metadata before claiming any job; suspending versioning cannot erase old versions.
+   *
+   * @param signal إشارة النداء الاختيارية؛ إجهاضها بيرجع سببها كما هو
+   * @throws ConfigurationError لو الفحص فشل من غير إجهاض من النداء
+   */
+  async verifyBucket(signal?: AbortSignal): Promise<void> {
     try {
-      const result = await this.#client.send(
-        new GetBucketVersioningCommand({ Bucket: this.options.bucket }),
-        { abortSignal: AbortSignal.timeout(30_000) },
+      const result = await this.#send(
+        (abortSignal) =>
+          this.#client.send(new GetBucketVersioningCommand({ Bucket: this.options.bucket }), {
+            abortSignal,
+          }),
+        signal,
       );
       if (result.Status !== undefined) throw new Error("versioned");
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       throw new ConfigurationError(
         "worker",
         ["INVOICE_PDF_BLOB_S3_BUCKET"],
@@ -87,13 +111,18 @@ export class S3PdfBlobs implements PdfBlobStore {
     requireKey(key);
     signal.throwIfAborted();
     const sourceFailure = new AbortController();
-    const upload = AbortSignal.any([signal, sourceFailure.signal, AbortSignal.timeout(300_000)]);
+    // The caller's signal is the only deadline: the adapter keeps no fallback of its own.
+    const upload = AbortSignal.any([signal, sourceFailure.signal]);
     let body: ReturnType<typeof file.ciphertext> | undefined;
+    let closed = Promise.resolve();
     const stop = () => body?.destroy();
     try {
-      body = file.ciphertext();
+      const stream = file.ciphertext();
+      body = stream;
+      // Observed from the first moment, so a stream that closes before the finally cannot slip past it.
+      closed = new Promise<void>((resolve) => stream.once("close", resolve));
       // A Readable error is not forwarded by pipe(). Abort the in-flight HTTP request too.
-      body.once("error", (error) => sourceFailure.abort(error));
+      stream.once("error", (error) => sourceFailure.abort(error));
       upload.throwIfAborted();
       upload.addEventListener("abort", stop, { once: true });
       await this.#client.send(
@@ -101,7 +130,7 @@ export class S3PdfBlobs implements PdfBlobStore {
           Bucket: this.options.bucket,
           Key: key,
           IfNoneMatch: "*",
-          Body: body,
+          Body: stream,
           ContentLength: file.storedLength,
           ContentType: "application/octet-stream",
           Tagging: "eyadex-kind=invoice-pdf",
@@ -118,33 +147,87 @@ export class S3PdfBlobs implements PdfBlobStore {
     } finally {
       upload.removeEventListener("abort", stop);
       body?.destroy();
+      // The sealed file is the caller's to dispose only once its bytes are done with the wire.
+      await closed;
     }
   }
 
   /** @inheritdoc */
-  async delete(key: string): Promise<void> {
+  async delete(key: string, signal: AbortSignal): Promise<void> {
     requireKey(key);
     try {
-      await this.#client.send(new DeleteObjectCommand({ Bucket: this.options.bucket, Key: key }), {
-        abortSignal: AbortSignal.timeout(30_000),
-      });
-    } catch (e) {
-      if (absent(e)) return;
-      throw new PdfCauseError(causeOf(e), { cause: e });
+      await this.#send(
+        (abortSignal) =>
+          this.#client.send(new DeleteObjectCommand({ Bucket: this.options.bucket, Key: key }), {
+            abortSignal,
+          }),
+        signal,
+      );
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (absent(error)) return;
+      throw new PdfCauseError(causeOf(error), { cause: error });
     }
   }
 
   /** @inheritdoc */
-  async exists(key: string): Promise<boolean> {
+  async exists(key: string, signal: AbortSignal): Promise<boolean> {
     requireKey(key);
     try {
-      await this.#client.send(new HeadObjectCommand({ Bucket: this.options.bucket, Key: key }), {
-        abortSignal: AbortSignal.timeout(30_000),
-      });
+      await this.#send(
+        (abortSignal) =>
+          this.#client.send(new HeadObjectCommand({ Bucket: this.options.bucket, Key: key }), {
+            abortSignal,
+          }),
+        signal,
+      );
       return true;
-    } catch (e) {
-      if (absent(e)) return false;
-      throw new PdfCauseError(causeOf(e), { cause: e });
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (absent(error)) return this.#confirmBucket(signal);
+      throw new PdfCauseError(causeOf(error), { cause: error });
+    }
+  }
+
+  /**
+   * جواب `HEAD` ما بيجيبش جسم، فالـ 404 بتاعه ما بيقدرش يسمّي مخزن ناقص. قبل الغياب يُتصدَّق،
+   * المخزن نفسه بيتسأل: مخزن المتجر سمّاه ناقص إعداد غلط، وأي عطل تاني في الفحص ده بيطلع مصنّف
+   * عمره ما كغياب. الـ 404 العاري بيفضل بالقراءة القديمة (كائن غايب): المتجر ما سمّاش مخزن ناقص.
+   */
+  async #confirmBucket(signal: AbortSignal): Promise<boolean> {
+    try {
+      await this.#send(
+        (abortSignal) =>
+          this.#client.send(new GetBucketVersioningCommand({ Bucket: this.options.bucket }), {
+            abortSignal,
+          }),
+        signal,
+      );
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (errorCode(error) === "NoSuchBucket" || statusOf(error) !== 404) {
+        throw new PdfCauseError(causeOf(error), { cause: error });
+      }
+    }
+    return false;
+  }
+
+  /**
+   * ينفّذ طلب بإشارة مركّبة من إشارة النداء وسقف ثابت: إجهاض النداء بيرجع سببه كما هو قبل أي
+   * تصنيف، وأي خطأ تاني بيرجع للنداء العلوي يصنّفه.
+   */
+  async #send<T>(
+    run: (abortSignal: AbortSignal) => Promise<T>,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    const control = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
+    const abortSignal = signal === undefined ? control : AbortSignal.any([signal, control]);
+    try {
+      return await run(abortSignal);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      throw error;
     }
   }
 

@@ -1,9 +1,11 @@
 """Independent login negative tests against the synthetic fixtures from pdf-ledger-proof.py."""
 import importlib.util
-import json
 from pathlib import Path
+import sys
 import uuid
 
+# No bytecode cache: a run refused for a missing target leaves nothing behind, not even a __pycache__.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('proof', Path(__file__).with_name('pdf-ledger-proof.py'))
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
@@ -66,4 +68,4 @@ def proof():
 try:
     proof()
 finally:
-    (p.OUT/'integrity.json').write_text(json.dumps(p.results,indent=2),encoding='utf-8')
+    p.evidence('integrity.json')

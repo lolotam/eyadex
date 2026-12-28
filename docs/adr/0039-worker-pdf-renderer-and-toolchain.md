@@ -75,6 +75,24 @@ worker's composition root — that is P4b-3.
 - `pdfRenderFailure` translates `render` failures only. The model builder's other terminal failures
   (`Intl`/`Date` `RangeError`) reach the caller by identity and are recorded as an open item for P4b-3.
 
+### Retirement before another worker claim (#200)
+
+The runtime exposes its permanent unavailability as a read-only `retired` property.
+It can be true alongside an independent document failure, including terminal size
+refusal, or a successful sibling result. Do not infer lifetime from the document code.
+
+P4b-3 must dedicate the renderer to `runNextPdfJob` across all clinics. Its in-memory
+slot spans the claim and the entire awaited job, including process-group confirmation
+and disposal. This deliberately serializes worker use of one instance while the API
+retains its two pipelines. Never detach the render or race the callback against a
+timeout that could release the slot early. Busy and retired refusals precede the
+store call and create no attempt or ledger code.
+
+There is no in-process replacement. On retirement the supervisor must stop this
+worker and confirm its process tree is contained before starting a replacement.
+An unavailable renderer cannot prove this by constructing another instance.
+The admission helper remains unregistered.
+
 ### CI checks for the packaged toolchain
 
 - One host-side script, `docker/tests/pdf-image-checks.sh`, serves both image jobs: the arm64 rejection and

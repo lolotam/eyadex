@@ -42,8 +42,13 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
     return new ApiError("unknown");
   }
   const code = webErrorCodeSchema.safeParse(envelope.data.code);
-  if (code.success)
+  if (code.success) {
+    // The two invoice PDF refusals carry no detail a screen may read. The body's details are dropped
+    // unread, so a supplied marker or key can reach neither a toast nor a log.
+    if (code.data === "pdf_pending" || code.data === "pdf_request_required")
+      return new ApiError(code.data);
     return new ApiError(code.data, undefined, flattenDetails(envelope.data.details));
+  }
   // A code the web does not catalogue (e.g. WhatsApp's `unavailable`, the F3 report codes) stays
   // readable under `details.code`.
   return new ApiError("unknown", undefined, {

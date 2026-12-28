@@ -12,6 +12,10 @@
     "./schema": {
       "types": "./dist/schema/index.d.ts",
       "import": "./dist/schema/index.js"
+    },
+    "./pdf-prerequisites-catalog": {
+      "types": "./dist/pdf-prerequisites-catalog.d.ts",
+      "import": "./dist/pdf-prerequisites-catalog.js"
     }
   },
   "scripts": {

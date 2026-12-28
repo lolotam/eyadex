@@ -118,7 +118,7 @@
 
 - [x] F1: service and per-doctor prices, invoices and lines, gap-free numbers per branch and year, void, send by email or WhatsApp (send queue and link token storage), platform revenue totals only (ADR-0033, SQL 0060–0063, PR #78); PDF delivery status is tracked below
 - [x] F1 follow-ups: backend and web (PR #84), the invoice list names each patient (PR #85), review follow-ups (PR #87)
-- [ ] F1: invoice PDF delivery — renderer and proofs merged (#156–#161); delivery stack (#162–#171, including the existing web button in #168) and worker (#172–#178) are in review on HOLD, pending the owner's separate decision (owner handoff, 2026-11-13; not independently verified locally)
+- [ ] F1: invoice PDF delivery — renderer and proofs merged (#156–#161); delivery stack merged (#162–#166) and its web button in #168; worker wiring complete but disabled (`INVOICE_PDFS_ENABLED=false`): runtime packages #174–#176, job ledger #177, admission #178, lease lifecycle #187, storage and publication #190, renderer #191, renderer retirement #202, P4b-3a #205, P4b-3b #208/#209, P4b-3c #213/#216/#218 (closed #196), test follow-up #219 (closed #214), and P4b-3d #221/#222/#224/#226/#225 (2026-12-24, `b0125f8a`, prod-verified disabled); #172 remains open and #173 was closed unmerged. [P4b-3 plan](docs/superpowers/plans/2026-12-22-p4b3-invoice-pdf-worker-wiring.md) is closed; activation stays on HOLD pending P5, pre-activation gates (#197, #198, #211, >90 s stop grace) and the owner's separate decision. P5 (request, status and download, ADR-0044) is merged disabled in #240, #246, #247, #252, #253 and #254, then #256 and #258; the invoice web page still calls the download route only (web Card 1(b) below)
 - [x] F2 design: manual payments, credit, refunds and cash closing, with ADR-0034 (PR #89)
 - [x] F2 slice 1: contracts (PR #90)
 - [x] F2 slice 2: payments SQL, RLS and negative tests (SQL 0064–0067, PR #92; applied on staging and production 2026-10-20)
@@ -131,7 +131,7 @@
   - [x] Card 2a: refunds (dialog, movements, refunds list), finance strip as nav, platform collected/refunded
   - [x] Card 2b: the cash closing (preview, close dialog, history, detail, menu entry), PR #119 merged; the create-only role seeing no branches is accepted (owner decision 2026-10-23)
 - [x] Invoice line price fills from the service price (doctor price first; owner decision 2026-10-24)
-- [ ] F2: receipt PDF delivery — renderer and proofs merged (#156–#161); delivery stack (#162–#171, including the existing web button in #171) and worker (#172–#178) are in review on HOLD, pending the owner's separate decision (owner handoff, 2026-11-13; not independently verified locally)
+- [ ] F2: receipt PDF delivery — the receipt's model (#167), template (#169), route and its audit trail (#170) and web button (#171) are merged; no renderer is bound, so `GET /v1/payments/:id/pdf` answers 503 `pdf_unavailable`, and the receipt has no worker pipeline, ledger or storage (#156–#166 are the invoice's). Whether the receipt stays off, is rendered on request, or joins the invoice pipeline is the owner's decision: `docs/specs/receipt-pdf-options.ar.md` (2026-12-25). #193 is open
 - [x] F3: reports implementation (API #126, exports #128/#136/#138, report screens #141–#148); final launch acceptance remains open in the plan below
   - [x] Slice 3 card B: web `reports` client (HTTP + mock R1–R10), slice 2b stored fields in the mock, `report_range_too_long` in the web catalogue
   - [x] Slice 5: the report screens R1–R10 (cards below)
@@ -158,13 +158,13 @@
 - [ ] Web Card 2c: one i18n provider warning remains; its split also touches `invoice-page.test.tsx` and `receipt-details.test.tsx`, which stay excluded until the PDF delivery stack syncs. The 743-line sidebar keeps its existing primitive structure and needs no warning-driven rewrite
 - [x] Web Card 1(a): accessibility and print pass on finance screens not held by PDF (one fix: cash-closing dialog focus return)
 - [ ] Web Card 1(b): invoice page, receipt page and PDF buttons, after the PDF stack is synced
-- [ ] Owner: separately decide whether to lift the PDF HOLD; orchestrator then merges #162–#171 in order after staging checks and a backup
-- [ ] Orchestrator: PDF worker pipeline #172–#178 and its remaining worker, storage and activation slices after the HOLD lift and gates
-- [ ] Owner/orchestrator: F3 inputs — taxed R3/R4 row, production permission smoke, owner XLSX/real-rows checks, disposition of expanded data gaps, and final F3 receipt
-- [ ] Orchestrator: confirm and complete the ICD-10-CM load and `medical-release-catch-up.sql` on staging and production
-- [ ] Orchestrator: backups with a tested restore, error monitoring, real email/WhatsApp delivery
+- [ ] Owner: separately decide whether to lift the PDF HOLD; #162–#171 are merged, so what follows the lift is storage provisioning, the production migrations `0077`–`0078` (#197) and activation; prepared runbooks, plan only and nothing executed: `docs/specs/production-migration-lock-plan.md` and `docs/specs/invoice-pdf-storage-and-activation.md`
+- [ ] Orchestrator: PDF worker wiring — P4b-3a merged disabled in #205, P4b-3b in #208 and #209 (closed #195 and #206), all three P4b-3c pull requests in #213 (expiry and the deletion protocol), #216 (independent scans and evidence probes) and #218 (scoped dispatcher purge, closed #196), #219 (closed #214), and P4b-3d.1 in #221 (runtime config, prerequisites and clinic finder); P4b-3d.2a (#222), P4b-3d.2b and P4b-3d.3 remain before the storage and activation slices after the HOLD lift and gates
+- [ ] Owner/orchestrator: F3 inputs — taxed R3/R4 row, production permission smoke, owner XLSX/real-rows checks, disposition of expanded data gaps, and final F3 receipt The open conditions, the tax-trial procedure and the receipt template are in `docs/specs/launch-acceptance-checklists.md` (2026-12-25).
+- [ ] Orchestrator: confirm and complete the ICD-10-CM load and `medical-release-catch-up.sql` on staging and production Read-only check and run steps: `docs/specs/launch-acceptance-checklists.md` §2.
+- [ ] Orchestrator: backups with a tested restore, error monitoring, real email/WhatsApp delivery Recorded state and proposed procedures: `docs/specs/launch-gates-and-triage.md` §1.
 - [ ] Release gates on Node 24 / pnpm 12.5.1 and staging check for every persona (ar/en, 1440/390, print)
 - [ ] R9 read-only check on the first clinic with real closings (no seeded data)
-- [ ] Owner: launch go/no-go
+- [ ] Owner: launch go/no-go The go/no-go list, the rollback lines and the launch receipt template are in `docs/specs/launch-gates-and-triage.md` §2; the triage of open items is its §3.
 
 Out of launch scope: F4, per-clinic public pages and landing-page builder, specialty sections, and AI. Each needs its own specification and owner decisions before implementation.
