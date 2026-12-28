@@ -30,7 +30,8 @@ export function ClinicSubscriptionTab({ clinic }: { clinic: ClinicDetail }) {
     resolver: zodResolver(subscriptionInputSchema),
     defaultValues: {
       status: clinic.status,
-      expiryMode: "duration",
+      // Saving limits or status alone must not move the expiry, so the untouched form keeps it.
+      expiryMode: "unchanged",
       durationMonths: 12,
       expiresOn: clinic.expiresAt.slice(0, 10),
       maxUsers: clinic.maxUsers,
@@ -87,6 +88,9 @@ export function ClinicSubscriptionTab({ clinic }: { clinic: ClinicDetail }) {
                       className="flex flex-wrap gap-4"
                     >
                       <Label className="flex items-center gap-2 font-normal">
+                        <RadioGroupItem value="unchanged" /> {t("clinics.subscription.keepExpiry")}
+                      </Label>
+                      <Label className="flex items-center gap-2 font-normal">
                         <RadioGroupItem value="duration" /> {t("clinics.subscription.byDuration")}
                       </Label>
                       <Label className="flex items-center gap-2 font-normal">
@@ -102,14 +106,14 @@ export function ClinicSubscriptionTab({ clinic }: { clinic: ClinicDetail }) {
                   name="durationMonths"
                   label={t("clinics.subscription.durationMonths")}
                 />
-              ) : (
+              ) : mode === "date" ? (
                 <TextField
                   control={form.control}
                   name="expiresOn"
                   label={t("clinics.subscription.expiresOn")}
                   type="date"
                 />
-              )}
+              ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
                 <NumberField
                   control={form.control}

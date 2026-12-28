@@ -46,6 +46,7 @@ export const enClinics = {
     subscription: {
       status: "Status",
       expiry: "Expiry",
+      keepExpiry: "Keep current",
       byDuration: "Extend by duration",
       byDate: "Set exact date",
       durationMonths: "Months",
