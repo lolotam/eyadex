@@ -136,6 +136,7 @@ export const ar: Dictionary = {
     subscription: {
       status: "الحالة",
       expiry: "الانتهاء",
+      keepExpiry: "بدون تغيير",
       byDuration: "تمديد بمدة",
       byDate: "تحديد تاريخ",
       durationMonths: "عدد الأشهر",
