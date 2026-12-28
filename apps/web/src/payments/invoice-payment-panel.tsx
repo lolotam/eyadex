@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Banknote, Undo2, Wallet } from "lucide-react";
-import type { Invoice } from "@eyadex/contracts/finance";
+import type { CreateRefundRequest, Invoice } from "@eyadex/contracts/finance";
 import { formatMinor, readMinor } from "@eyadex/contracts/money";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -128,8 +128,7 @@ export function InvoicePaymentPanel({ invoice, onChanged }: Props) {
   // success drops the held key; after a failure the payments are refetched and the key kept for a
   // replay, as long as the money state the payments query shows is the one it was minted under.
   const done = (opened: NonNullable<typeof shown>) => {
-    if (opened.kind === "refund") refundKeys.drop(opened.invoiceId, opened.source);
-    else keys.drop(opened.kind);
+    if (opened.kind !== "refund") keys.drop(opened.kind);
     setOpen((current) => (current === opened ? null : current));
     onChanged();
     refreshPayments();
@@ -280,7 +279,12 @@ export function InvoicePaymentPanel({ invoice, onChanged }: Props) {
               source={shown.source}
               methods={enabled}
               keyOf={(request) => refundKeys.keyOf(shown.invoiceId, shown.source, request)}
-              onDone={() => done(shown)}
+              onDone={(request) => {
+                // The confirmed request releases its own key only: the other unresolved requests of this
+                // source keep theirs, so sending their values again replays their first answer.
+                refundKeys.drop(shown.invoiceId, shown.source, request);
+                done(shown);
+              }}
               onFailed={failed}
               onPendingChange={setPending}
             />
