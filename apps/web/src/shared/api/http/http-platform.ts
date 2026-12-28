@@ -25,7 +25,7 @@ import type { NewClinicFinance } from "../new-clinic-finance";
 import { toBranch } from "./http-branches";
 import type { HttpContext } from "./http-context";
 import { collectPages } from "./http-transport";
-import { explicitExpiry } from "./subscription-expiry";
+import { requestedExpiry } from "../subscription-expiry";
 
 const notImplemented = () => Promise.reject(new ApiError("not_implemented"));
 
@@ -153,14 +153,19 @@ export function createHttpPlatform(ctx: HttpContext): ApiClient["platform"] {
     },
     async updateSubscription(_persona, clinicId, input) {
       const current = await detail(clinicId);
-      const subscription: UpdateSubscriptionRequest = {
-        status: input.status,
-        expiresAt: explicitExpiry(input, current.timezone, ctx.now()),
-      };
-      await transport.send("PATCH", `${path(clinicId)}/subscription`, {
-        schema: platformClinicDetailSchema,
-        body: subscription,
-      });
+      // "unchanged" keeps the stored expiry: a limits-only save sends no subscription PATCH at all,
+      // and a status-only one sends the status without expiresAt so the server keeps its instant.
+      const expiresAt = requestedExpiry(input, current.timezone, ctx.now());
+      if (expiresAt !== null || input.status !== current.status) {
+        const subscription: UpdateSubscriptionRequest = {
+          status: input.status,
+          ...(expiresAt !== null ? { expiresAt } : {}),
+        };
+        await transport.send("PATCH", `${path(clinicId)}/subscription`, {
+          schema: platformClinicDetailSchema,
+          body: subscription,
+        });
+      }
       const limits: UpdateLimitsRequest = {};
       if (input.maxUsers !== current.usage.users.max) limits.maxUsers = input.maxUsers;
       if (input.maxBranches !== current.usage.branches.max) limits.maxBranches = input.maxBranches;
