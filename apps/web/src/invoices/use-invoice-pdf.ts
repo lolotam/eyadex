@@ -5,7 +5,7 @@ import { useApi } from "@/shared/api/api-provider";
 import { usePersona } from "@/shared/persona/persona-provider";
 import { decideAnswer, decideFailure, type Decision } from "./invoice-pdf-decision";
 import type { PdfPhase } from "./invoice-pdf-phase";
-import { nextPollDelayMs, withinWaitLimit } from "./invoice-pdf-poll";
+import { nextPollDelayMs, WAIT_LIMIT_MS, withinWaitLimit } from "./invoice-pdf-poll";
 import { invoiceKeys } from "./invoice-queries";
 import { closePdfTab, openPdfTab, showPdf } from "./invoice-pdf-tab";
 import type { Wait } from "./invoice-pdf-wait";
@@ -110,7 +110,14 @@ export function useInvoicePdf(invoiceId: string) {
     // tick make one call. Every exit below clears it, and only on the memory this call started
     // under: a scope change replaces that memory, and a call of the new scope owns its own flag.
     mine.busy = true;
-    setPhase({ name: "busy", step });
+    if (step === "status") {
+      setPhase({ name: "pending" });
+      // A stalled read must remain stoppable. A manual check after expiry is a single read.
+      const remaining = WAIT_LIMIT_MS - waitedMs();
+      started.after(remaining > 0 ? remaining : WAIT_LIMIT_MS, () => {
+        if (live(started, ticket)) rest({ name: "waiting", why: "timeout" });
+      });
+    } else setPhase({ name: "busy", step });
     try {
       const answer = await call(api, persona, invoiceId, mine.key, step, started.call());
       // Not ours any more (stopped, scope changed, unmounted), or anything but the file: an open
@@ -133,7 +140,7 @@ export function useInvoicePdf(invoiceId: string) {
       started.answered();
       apply(started, ticket, decideFailure(error, step));
     } finally {
-      mine.busy = false;
+      if (live(started, ticket)) mine.busy = false;
     }
   };
 
@@ -143,12 +150,12 @@ export function useInvoicePdf(invoiceId: string) {
    */
   const apply = (started: Wait, ticket: number, decision: Decision) => {
     const next = decision.phase;
-    // Only a file still being prepared is waited for; any other answer starts the clock afresh.
-    memory.current.since = next.name === "pending" ? (memory.current.since ?? Date.now()) : null;
     if (next.name === "pending") {
+      memory.current.since ??= Date.now();
       setPhase(next);
       return schedule(started, ticket);
     }
+    if (next.name !== "error" || next.step !== "status") memory.current.since = null;
     rest(next);
     const { holdMs } = decision;
     if (holdMs === null) return;
@@ -166,7 +173,9 @@ export function useInvoicePdf(invoiceId: string) {
     if (document.hidden || !navigator.onLine) {
       return rest({ name: "waiting", why: document.hidden ? "hidden" : "offline" });
     }
-    started.after(nextPollDelayMs(waitedMs()), () => {
+    const elapsed = waitedMs();
+    if (!withinWaitLimit(elapsed)) return rest({ name: "waiting", why: "timeout" });
+    started.after(Math.min(nextPollDelayMs(elapsed), WAIT_LIMIT_MS - elapsed), () => {
       // Checked here and now, not only when the interval was set: the page may have been hidden or
       // gone offline, or the browser may have run this timer late. A hidden page reads nothing, and
       // no read ever starts past the six-minute bound, however long the pause was.
@@ -225,7 +234,6 @@ export function useInvoicePdf(invoiceId: string) {
       // A fault of one call is repeated as it was: the same call, and the same key for a request. An
       // open is always a click, so its tab opens here again, before anything is awaited (lesson 6.1).
       if (phase.name === "error") {
-        memory.current.since = null;
         if (phase.step === "open") {
           const tab = openPdfTab();
           memory.current.tab = tab;

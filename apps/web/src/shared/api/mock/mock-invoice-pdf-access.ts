@@ -9,7 +9,7 @@ import {
   pdfSeesInvoice,
   type FinanceAccess,
 } from "./mock-finance-access";
-import { financeState, type StoredInvoice } from "./mock-finance-state";
+import { clinicFinanceOf, financeState, mockLogos, type StoredInvoice } from "./mock-finance-state";
 import { delay, type MockState } from "./mock-store";
 
 /** What a requested file ends as once its time comes; `corrupt` is a ready job whose evidence is broken. */
@@ -54,6 +54,17 @@ export function pdfInvoice(db: MockState, a: FinanceAccess, invoiceId: string): 
   return invoice;
 }
 
+// Blob contents do not participate in JSON serialization. Track replacements without retaining bytes.
+const logoIds = new WeakMap<Blob, number>();
+let nextLogoId = 0;
+function logoRevision(clinicId: string): number | null {
+  const logo = mockLogos.get(clinicId);
+  if (!logo) return null;
+  const id = logoIds.get(logo) ?? ++nextLogoId;
+  logoIds.set(logo, id);
+  return id;
+}
+
 /**
  * The generation a job of this invoice belongs to. On the server the display revision counts the clinic,
  * the branch and the patient; here the same facts are read from the mock state, so a renamed patient,
@@ -66,6 +77,7 @@ export function pdfGeneration(db: MockState, invoice: StoredInvoice): PdfGenerat
   const clinic = db.clinics.find((c) => c.id === clinicId);
   // A missing source is an unknown invoice, never a file built from what is left.
   if (!patient || !branch || !clinic) throw new ApiError("not_found");
+  const finance = clinicFinanceOf(db, clinicId);
   return {
     version: invoice.version,
     revision: JSON.stringify([
@@ -73,8 +85,14 @@ export function pdfGeneration(db: MockState, invoice: StoredInvoice): PdfGenerat
       patient.fullName,
       branch.nameAr,
       branch.nameEn,
+      branch.address,
+      branch.phone,
       clinic.nameAr,
       clinic.nameEn,
+      clinic.timezone,
+      finance.commercialRegNo,
+      finance.hasLogo,
+      logoRevision(clinicId),
     ]),
   };
 }

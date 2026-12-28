@@ -121,11 +121,12 @@ export function createPdfPipeline(options: MockInvoicePdfOptions): PdfPipeline {
   /** A new job for the current generation; true when no slot is free, in which case nothing was written. */
   function admit(db: MockState, invoice: StoredInvoice, now: number): boolean {
     const prior = jobs.get(jobKey(invoice));
-    const superseded = prior !== undefined && isLive(prior, now) ? 1 : 0;
+    // A ready file can be reused but no longer occupies an admission slot (0077).
+    const superseded = prior !== undefined && now < prior.readyAt ? 1 : 0;
     const live = (clinicId?: string): number => {
       let count = 0;
       for (const job of jobs.values()) {
-        if (isLive(job, now) && (clinicId === undefined || job.clinicId === clinicId)) count += 1;
+        if (now < job.readyAt && (clinicId === undefined || job.clinicId === clinicId)) count += 1;
       }
       return count;
     };
@@ -179,8 +180,9 @@ export function createPdfPipeline(options: MockInvoicePdfOptions): PdfPipeline {
       // Work still current is reused by any key and any member; only its present status is answered.
       const waiting = current(db, invoice);
       if (waiting !== undefined && isLive(waiting, now)) {
+        const answer = answerOf(project(waiting, now));
         keys.set(ledgerKey, invoice.id);
-        return answerOf(project(waiting, now));
+        return answer;
       }
       if (admit(db, invoice, now)) throw pdfBusy();
       keys.set(ledgerKey, invoice.id);
