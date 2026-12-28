@@ -12,7 +12,8 @@ import {
 } from "@eyadex/contracts/clinics";
 import type { ApiClient } from "../api-client";
 import { parse } from "./mock-medical-access";
-import { addMonths, clinicDetails, clinicSubscription } from "./mock-clinic-snapshot";
+import { clinicDetails, clinicSubscription } from "./mock-clinic-snapshot";
+import { requestedExpiry } from "../subscription-expiry";
 import { ApiError } from "../api-error";
 import { resolvePlatformActor, writePlatformAudit } from "./mock-platform-actor";
 import { delay, getState, newId, persist, type MockState } from "./mock-store";
@@ -225,18 +226,14 @@ export function createMockPlatform(): Omit<
       if (input.maxUsers < current.usersCount || input.maxBranches < current.branchesCount) {
         throw new ApiError("limit_below_usage");
       }
-      const expiresAt =
-        input.expiryMode === "date"
-          ? new Date(`${input.expiresOn}T23:59:59Z`)
-          : addMonths(
-              new Date(Math.max(Date.now(), new Date(clinic.expiresAt).getTime())),
-              input.durationMonths,
-            );
+      // The same instant the HTTP adapter asks the API to store; "unchanged" keeps the stored one,
+      // so a limits or status save never moves the expiry (parity with the API's PATCH semantics).
+      const expiresAt = requestedExpiry(input, clinic.timezone, new Date());
       const before = clinicSubscription(clinic);
       clinic.status = input.status;
       clinic.maxUsers = input.maxUsers;
       clinic.maxBranches = input.maxBranches;
-      clinic.expiresAt = expiresAt.toISOString();
+      if (expiresAt !== null) clinic.expiresAt = expiresAt;
       audit(
         db,
         actor.fullName,

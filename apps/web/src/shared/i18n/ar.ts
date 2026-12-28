@@ -16,7 +16,6 @@ import { arAppointmentErrors, arAppointments } from "./ar-appointments";
 import { arVisits } from "./ar-visits";
 import { arScheduling, arSchedulingErrors } from "./ar-scheduling";
 import { arMedicalErrors } from "./ar-medical";
-
 import type { Dictionary } from "./dictionary";
 import { arReportExports } from "./ar-report-exports";
 import { arFinanceReports } from "./ar-finance-reports";
@@ -136,6 +135,7 @@ export const ar: Dictionary = {
     subscription: {
       status: "الحالة",
       expiry: "الانتهاء",
+      keepExpiry: "بدون تغيير",
       byDuration: "تمديد بمدة",
       byDate: "تحديد تاريخ",
       durationMonths: "عدد الأشهر",

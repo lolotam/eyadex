@@ -140,7 +140,8 @@ export type CreateClinicInput = z.infer<typeof createClinicInputSchema>;
 export const subscriptionInputSchema = z
   .object({
     status: clinicStatusSchema,
-    expiryMode: z.enum(["duration", "date"]),
+    /** "unchanged" is the default: saving limits or status alone keeps the stored expiry. */
+    expiryMode: z.enum(["unchanged", "duration", "date"]),
     durationMonths: legacyNumber(requiredOr("validation.number"))
       .check(legacyInteger("validation.number"))
       .check(z.gte(1, "validation.min"))
