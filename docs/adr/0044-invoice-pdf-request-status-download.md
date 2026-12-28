@@ -97,10 +97,9 @@ of PR #182 stays a detail of the 503 `unknown` answer.
 
 Fastify's `exposeHeadRoutes` defaults to `true`, which runs every `GET` handler for a `HEAD` request
 and drops the body. For a download that would write an audit row for a document nobody received. The
-P5 routes refuse `HEAD` with 404 before any guard. Other routes keep their behaviour and are tracked
-by #230 (update of 2026-12-25: #230 is closed, the export download and the receipt PDF refuse `HEAD`
-since #257, and the remaining routes are #259, whose fix #261 waits for the owner's decision on its
-staging check).
+P5 routes refuse `HEAD` with 404 before any guard. The export download and receipt PDF joined
+that refusal in #257 (#230). **Superseded by ADR-0045 (#259, #261):** the adapter no longer creates
+`HEAD` twins for `GET` routes, so the document refusal list is gone. Health declares its own `HEAD`.
 
 ### 11. No schema change
 
