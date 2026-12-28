@@ -36,16 +36,13 @@ import {
 import { PatientsModule } from "./modules/patients/index.ts";
 import { AppointmentsModule } from "./modules/appointments/index.ts";
 import { MedicalModule, registerAttachmentUploads } from "./modules/medical/index.ts";
-import {
-  BillingModule,
-  registerDocumentHeadRefusal,
-  registerLogoUploads,
-} from "./modules/billing/index.ts";
+import { BillingModule, registerLogoUploads } from "./modules/billing/index.ts";
 import { ClinicAuditModule, PlatformAuditModule } from "./modules/audit/index.ts";
 import { whatsappHooks, whatsappModule } from "./app-whatsapp.ts";
 import { PlatformModule } from "./modules/platform/index.ts";
 import { SettingsModule } from "./modules/settings/index.ts";
 import { EnvelopeExceptionFilter } from "./shared/exception.filter.ts";
+import { registerHeadNotFound } from "./shared/head-not-found.ts";
 import { HealthController } from "./shared/health.controller.ts";
 import { API_LOG_EVENTS } from "./shared/log-events.ts";
 import { PinoNestLogger } from "./shared/nest-logger.ts";
@@ -176,6 +173,11 @@ function frameworkLogger(logger: Logger): Logger {
 export function apiAdapter(logger: Logger, ids: IdGenerator): FastifyAdapter {
   const adapter = new FastifyAdapter({
     loggerInstance: frameworkLogger(logger),
+    // No `GET` route answers `HEAD`: Fastify would otherwise give each one a twin that runs the same handler
+    // and drops only the body, so a `HEAD` wrote audit rows, read objects and called an external API
+    // (ADR-0045, #259). The health route declares its own `HEAD` (HealthController), and an unrouted
+    // `HEAD` is answered by `registerHeadNotFound` before any guard.
+    exposeHeadRoutes: false,
     // A caller's X-Request-Id is kept when it is a plain token (so a trace spans the web app and the API);
     // anything else — too long, or with characters that could forge a log line — is replaced with a UUID v7.
     genReqId: (request: { headers: Record<string, string | string[] | undefined> }) => {
@@ -243,8 +245,8 @@ export async function startApi(
   // The attachment upload is the only multipart route; every other route keeps refusing the type.
   await registerAttachmentUploads(app.getHttpAdapter().getInstance());
   registerLogoUploads(app.getHttpAdapter().getInstance());
-  // A HEAD on the document routes is refused before any guard runs, on and off (ADR-0044 §10; #230).
-  registerDocumentHeadRefusal(app.getHttpAdapter().getInstance());
+  // A HEAD that finds no route is answered before any guard runs (ADR-0045).
+  registerHeadNotFound(app.getHttpAdapter().getInstance());
   whatsappHooks(app.getHttpAdapter().getInstance());
   // A route without exactly one access declaration fails the boot, not just its requests (RBAC-04).
   assertRouteAccess(app.get(ModulesContainer));
