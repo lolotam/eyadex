@@ -4,12 +4,25 @@ import {
   invoiceWriteResponseSchema,
   sendInvoiceResponseSchema,
 } from "@eyadex/contracts/finance";
+import {
+  invoicePdfStatusSchema,
+  requestInvoicePdfResponseSchema,
+} from "@eyadex/contracts/finance-invoice-pdf";
 import type { FinanceApi } from "../finance-client";
 import type { HttpContext } from "./http-context";
 
 type InvoicePart = Pick<
   FinanceApi,
-  "listInvoices" | "getInvoice" | "draft" | "issue" | "edit" | "voidInvoice" | "pdf" | "send"
+  | "listInvoices"
+  | "getInvoice"
+  | "draft"
+  | "issue"
+  | "edit"
+  | "voidInvoice"
+  | "pdf"
+  | "requestInvoicePdf"
+  | "invoicePdfStatus"
+  | "send"
 >;
 
 /** The invoice number filter is a code, not a name, so it may travel in the query. */
@@ -54,7 +67,23 @@ export function createHttpInvoices({ transport }: HttpContext): InvoicePart {
       });
       return answer.invoice;
     },
-    pdf: (_persona, invoiceId) => transport.download(`/v1/invoices/${id(invoiceId)}/pdf`),
+    // The three PDF routes of ADR-0044. The key and the signal travel as a header and a fetch option:
+    // the URL carries the invoice and nothing else, and both answers are read through the strict status
+    // schema, so a job, timing or storage fact a server might add never reaches a screen.
+    requestInvoicePdf: (_persona, invoiceId, idempotencyKey, signal) =>
+      transport.send("POST", `/v1/invoices/${id(invoiceId)}/pdf`, {
+        schema: requestInvoicePdfResponseSchema,
+        body: {},
+        idempotencyKey,
+        signal,
+      }),
+    invoicePdfStatus: (_persona, invoiceId, signal) =>
+      transport.send("GET", `/v1/invoices/${id(invoiceId)}/pdf/status`, {
+        schema: invoicePdfStatusSchema,
+        signal,
+      }),
+    pdf: (_persona, invoiceId, signal) =>
+      transport.downloadPdf(`/v1/invoices/${id(invoiceId)}/pdf`, signal),
     send: (_persona, invoiceId, input) =>
       transport.send("POST", `/v1/invoices/${id(invoiceId)}/send`, {
         schema: sendInvoiceResponseSchema,
