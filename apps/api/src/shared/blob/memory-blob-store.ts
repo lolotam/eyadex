@@ -1,4 +1,4 @@
-import type { BlobStore } from "./blob-store.ts";
+import { BlobStoreAnswerError, type BlobStore, type BlobPutOptions } from "./blob-store.ts";
 
 /**
  * The blob store the API tests bind instead of the S3 bucket: a map in memory, copies in and out so a
@@ -12,7 +12,12 @@ export class MemoryBlobStore implements BlobStore {
     return this.#blobs;
   }
 
-  put(key: string, bytes: Buffer): Promise<void> {
+  // One synchronous step, the twin of the S3 store's single conditional request: no other put lands
+  // between its check and its write, and a refused one leaves the stored bytes as they were.
+  put(key: string, bytes: Buffer, options?: BlobPutOptions): Promise<void> {
+    if (options?.onlyIfAbsent === true && this.#blobs.has(key)) {
+      return Promise.reject(new BlobStoreAnswerError("upload", "status 412"));
+    }
     this.#blobs.set(key, Buffer.from(bytes));
     return Promise.resolve();
   }
