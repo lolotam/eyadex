@@ -18,6 +18,7 @@ import type {
 } from "@eyadex/contracts/finance";
 import type { Persona } from "@eyadex/contracts/session";
 import type { z } from "zod";
+import type { InvoicePdfStatus } from "@eyadex/contracts/finance-invoice-pdf";
 
 export type InvoiceListItem = z.infer<typeof invoiceListItemSchema>;
 export type InvoiceList = { items: InvoiceListItem[]; nextCursor: string | null; total: number };
@@ -28,6 +29,9 @@ export type ProviderPriceItem = { memberId: string; priceMinor: string };
  * Finance F1 (docs/specs/finance-design.md §3): prices, the clinic's finance details, invoice
  * prefixes and invoices. Every clinic call is refused with module_disabled while finance is off.
  * Amounts are minor-unit strings, never numbers.
+ *
+ * The three invoice PDF calls take an optional `signal`: an aborted call rejects with the signal's
+ * reason, never an `ApiError`, and leaves no audit row behind.
  */
 export interface FinanceApi {
   prices(persona: Persona): Promise<PriceList>;
@@ -78,8 +82,33 @@ export interface FinanceApi {
     reason: string,
     expectedPaidMinor?: string,
   ): Promise<Invoice>;
-  /** The invoice PDF (`application/pdf`); the browser prints it. */
-  pdf(persona: Persona, invoiceId: string): Promise<Blob>;
+  /**
+   * Asks for the current invoice PDF (ADR-0044 §5) and answers the present status of the work. A retried
+   * call with the same key replays that status and never starts a second job; a deliberate new request
+   * uses a fresh key. No audit row is written. While the pipeline is off the call is refused with
+   * `isPdfUnavailable`, as every PDF route is.
+   */
+  requestInvoicePdf(
+    persona: Persona,
+    invoiceId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<InvoicePdfStatus>;
+  /**
+   * One word about the current file: `pending`, `ready`, `request_required`, `failed` or `cancelled`. A
+   * hint, not proof that the file can be opened: the download decides again. It carries no key.
+   */
+  invoicePdfStatus(
+    persona: Persona,
+    invoiceId: string,
+    signal?: AbortSignal,
+  ): Promise<InvoicePdfStatus>;
+  /**
+   * The invoice PDF (`application/pdf`, at most 5 MiB); the browser prints it. One `invoice.pdf_opened`
+   * row is written, and only with delivered bytes. `pdf_pending` and `pdf_request_required` answer a
+   * call made while there is no current file to open.
+   */
+  pdf(persona: Persona, invoiceId: string, signal?: AbortSignal): Promise<Blob>;
   send(
     persona: Persona,
     invoiceId: string,

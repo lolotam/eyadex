@@ -12,9 +12,13 @@ import type { MockState } from "./mock-store";
 
 export type Actor = { clinic: Clinic; member: MembershipUser; role: Role };
 
-export function clinicBlockReason(clinic: Clinic): "suspended" | "expired" | null {
+/** `now` lets a caller that owns a clock (the invoice PDF pipeline) judge expiry on it. */
+export function clinicBlockReason(
+  clinic: Clinic,
+  now: number = Date.now(),
+): "suspended" | "expired" | null {
   if (clinic.status === "suspended") return "suspended";
-  if (new Date(clinic.expiresAt).getTime() < Date.now()) return "expired";
+  if (new Date(clinic.expiresAt).getTime() < now) return "expired";
   return null;
 }
 
