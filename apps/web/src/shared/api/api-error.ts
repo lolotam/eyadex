@@ -3,15 +3,26 @@ import { FINANCE_F2_ERROR_CODES, type WebErrorCode } from "@eyadex/contracts/com
 export class ApiError extends Error {
   readonly code: WebErrorCode;
   readonly details: Readonly<Record<string, string | number>>;
+  /**
+   * How long the server asked to wait before the same call is made again: its `Retry-After`, in seconds.
+   * It is the error's own typed metadata, never a value in `details`, and exists only on a refusal that
+   * carries one (`rate_limited`, `pdf_busy`).
+   *
+   * Declared, not initialized: a field with an initializer would put an `undefined` on every error, and
+   * an error without a wait keeps the shape it always had.
+   */
+  declare readonly retryAfterSeconds?: number;
 
   constructor(
     code: WebErrorCode,
     message?: string,
     details: Readonly<Record<string, string | number>> = {},
+    retryAfterSeconds?: number,
   ) {
     super(message ?? code);
     this.code = code;
     this.details = details;
+    if (retryAfterSeconds !== undefined) this.retryAfterSeconds = retryAfterSeconds;
     this.name = "ApiError";
   }
 }
@@ -32,6 +43,24 @@ export function isWhatsappUnavailable(error: unknown): boolean {
 
 export function whatsappUnavailableError(): ApiError {
   return new ApiError("unknown", undefined, { code: "unavailable" });
+}
+
+/**
+ * The invoice PDF pipeline is off on the server (ADR-0044 §2): an authorized and well-formed call answers
+ * 503 `unknown` whose one detail is the `pdf_unavailable` marker, and only that shape means "off". Any
+ * other failure — a busy or failed render, a limiter that is down, a gateway's page — is not one.
+ */
+export function isPdfUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.code === "unknown" &&
+    error.details["code"] === "pdf_unavailable"
+  );
+}
+
+/** The refusal of an invoice PDF route while the pipeline is off; the mock raises it as the API does. */
+export function pdfUnavailableError(): ApiError {
+  return new ApiError("unknown", undefined, { code: "pdf_unavailable" });
 }
 
 /** The finance F2 refusal codes (spec §4.6); the web catalogue carries every one of them. */

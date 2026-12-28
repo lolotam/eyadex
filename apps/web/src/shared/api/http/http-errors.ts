@@ -33,8 +33,16 @@ export function flattenDetails(details: unknown): Record<string, string | number
  * reads `errors.<code>` — the same message it read before, when the code travelled in `details.code`.
  * A code the web does not catalogue yet (the F3 report codes, until their web slice ships their
  * translations) still falls back to `unknown` with the raw code readable under `details.code`.
+ *
+ * `retryAfterSeconds` is the response's `Retry-After`. It becomes the error's own metadata and never a
+ * detail, and it is dropped with the details of the two invoice PDF refusals (ADR-0044 §9: the server
+ * sends no retry header with them). A body that is not an API envelope is read as before, without it.
  */
-export function errorFromResponse(status: number, body: unknown): ApiError {
+export function errorFromResponse(
+  status: number,
+  body: unknown,
+  retryAfterSeconds?: number,
+): ApiError {
   const envelope = envelopeSchema.safeParse(body);
   if (!envelope.success) {
     if (status === 401) return new ApiError("unauthorized");
@@ -47,12 +55,22 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
     // unread, so a supplied marker or key can reach neither a toast nor a log.
     if (code.data === "pdf_pending" || code.data === "pdf_request_required")
       return new ApiError(code.data);
-    return new ApiError(code.data, undefined, flattenDetails(envelope.data.details));
+    return new ApiError(
+      code.data,
+      undefined,
+      flattenDetails(envelope.data.details),
+      retryAfterSeconds,
+    );
   }
   // A code the web does not catalogue (e.g. WhatsApp's `unavailable`, the F3 report codes) stays
   // readable under `details.code`.
-  return new ApiError("unknown", undefined, {
-    ...flattenDetails(envelope.data.details),
-    code: envelope.data.code,
-  });
+  return new ApiError(
+    "unknown",
+    undefined,
+    {
+      ...flattenDetails(envelope.data.details),
+      code: envelope.data.code,
+    },
+    retryAfterSeconds,
+  );
 }

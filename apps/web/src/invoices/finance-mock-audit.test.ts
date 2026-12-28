@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { CreateInvoiceRequest } from "@eyadex/contracts/finance";
 import { as, api, clinicIdAt, getState, resetMockData } from "@/shared/api/mock/mock-test-kit";
+import { createMockFinance } from "@/shared/api/mock/mock-finance";
 import {
   assertInvoiceAuditSnapshotShape,
   invoiceAuditSnapshot,
@@ -182,10 +183,14 @@ describe("mock finance audit rows, as the API", () => {
 });
 
 describe("opening the invoice PDF", () => {
-  it("writes one invoice.pdf_opened row with no snapshot", async () => {
-    expect.assertions(2);
+  it("writes one invoice.pdf_opened row with no snapshot, and only for a delivered file", async () => {
     const inv = await api.finance.issue(admin(), manual("5000"), crypto.randomUUID());
-    await api.finance.pdf(admin(), inv.id);
+    // Only the enabled pipeline's open writes: the default binding refuses and writes no row.
+    const enabled = createMockFinance({ now: () => 1, readyAfterMs: 0 });
+    expect(await enabled.requestInvoicePdf(admin(), inv.id, crypto.randomUUID())).toEqual({
+      status: "pending",
+    });
+    await enabled.pdf(admin(), inv.id);
     const opened = rows("invoice.pdf_opened");
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject({

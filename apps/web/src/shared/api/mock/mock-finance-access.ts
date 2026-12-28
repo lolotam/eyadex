@@ -20,16 +20,26 @@ export type FinanceAccess = Actor & {
   branches: { allBranches: boolean; branchIds: string[] };
 };
 
-export function guardFinance(db: MockState, persona: Persona): FinanceAccess {
-  const actor = resolveActor(db, persona);
-  if (clinicBlockReason(actor.clinic)) throw new ApiError("subscription_blocked");
-  if (!(db.features[actor.clinic.id] ?? NO_FEATURES).finance) throw new ApiError("module_disabled");
+/** A resolved actor's access facts: its live permission keys and its branch scope. */
+export function financeAccessOf(db: MockState, actor: Actor): FinanceAccess {
   return {
     ...actor,
     actorName: actor.member.fullName,
     keys: effectivePermissions(db, actor),
     branches: memberBranchScope(db, actor.member),
   };
+}
+
+/** `now` is the clock the subscription is judged on; a caller that owns one passes it. */
+export function guardFinance(
+  db: MockState,
+  persona: Persona,
+  now: number = Date.now(),
+): FinanceAccess {
+  const actor = resolveActor(db, persona);
+  if (clinicBlockReason(actor.clinic, now)) throw new ApiError("subscription_blocked");
+  if (!(db.features[actor.clinic.id] ?? NO_FEATURES).finance) throw new ApiError("module_disabled");
+  return financeAccessOf(db, actor);
 }
 
 /** The guard plus one exact key, else forbidden. */
@@ -65,6 +75,28 @@ export function seesInvoice(
 ): boolean {
   if (a.keys.includes("view:invoices:clinic")) return true;
   if (a.keys.includes("view:invoices:branch") && inBranches(a, invoice.branchId)) return true;
+  return (
+    a.keys.includes("view:invoices:own") &&
+    isOwnPatient(db, a.clinic.id, a.member.id, invoice.patientId)
+  );
+}
+
+/**
+ * Does the caller's strongest `view:invoices` key reach this invoice, as the API's `viewReach` decides
+ * the invoice PDF routes (ADR-0044 §3): `clinic` sees every invoice, `branch` the invoices of the
+ * member's branches, `own` the invoices of their patients in any branch. The strongest key decides once:
+ * a branch key whose scope does not hold the invoice's branch does not fall through to `own`.
+ *
+ * The PDF routes only. The other invoice reads keep `seesInvoice`, whose fall-through from a denied
+ * branch to `own` is a parity gap of their own (ADR-0044, consequences).
+ */
+export function pdfSeesInvoice(
+  db: MockState,
+  a: FinanceAccess,
+  invoice: { branchId: string; patientId: string },
+): boolean {
+  if (a.keys.includes("view:invoices:clinic")) return true;
+  if (a.keys.includes("view:invoices:branch")) return inBranches(a, invoice.branchId);
   return (
     a.keys.includes("view:invoices:own") &&
     isOwnPatient(db, a.clinic.id, a.member.id, invoice.patientId)
