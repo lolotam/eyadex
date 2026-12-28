@@ -11,7 +11,8 @@ const OTHER = "00000000-0000-7000-8000-0000000000b2";
 const state = vi.hoisted(() => ({
   invoice: null as unknown,
   voided: [] as number[],
-  pdfFails: false,
+  requestFails: false,
+  requestAnswer: { status: "ready" } as { status: "pending" | "ready" },
 }));
 // The stand-in link keeps the class the page gives it: the tap-target test reads it off the element.
 vi.mock("@tanstack/react-router", () => ({
@@ -24,10 +25,13 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/shared/api/api-provider", () => ({
   useApi: () => ({
     finance: {
-      pdf: async () => {
-        if (state.pdfFails) throw new Error("synthetic PDF failure");
-        return new Blob(["%PDF"], { type: "application/pdf" });
+      // The request flow (ADR-0044): one press asks, a ready answer opens by a second press.
+      requestInvoicePdf: async () => {
+        if (state.requestFails) throw new Error("synthetic request failure");
+        return state.requestAnswer;
       },
+      invoicePdfStatus: async () => state.requestAnswer,
+      pdf: async () => new Blob(["%PDF"], { type: "application/pdf" }),
       // The void dialog reads the invoice again before it voids it (issue #107).
       getInvoice: async () => state.invoice,
       voidInvoice: async (_p: unknown, _id: string, version: number) => {
@@ -165,14 +169,14 @@ describe("the void dialog", () => {
   });
 });
 
-// PR #78 review: every PDF press made an object URL that lived as long as the tab.
+// The request flow (ADR-0044): the page shows every failure but the off marker in its own line, and
+// a ready file opens by a second press, inside the click.
 describe("the PDF button", () => {
   it("clears the previous PDF error when navigating to another invoice", async () => {
-    const opened = vi.spyOn(window, "open").mockReturnValue(null);
-    state.pdfFails = true;
+    state.requestFails = true;
     try {
       const view = show(OWN);
-      fireEvent.click(screen.getByRole("button", { name: "PDF / طباعة" }));
+      fireEvent.click(screen.getByRole("button", { name: "تجهيز PDF" }));
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("تعذّر فتح ملف PDF — حدث خطأ ما");
       expect(alert.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
@@ -181,8 +185,7 @@ describe("the PDF button", () => {
       view.rerender(page(nextId));
       expect(screen.queryByRole("alert")).toBeNull();
     } finally {
-      state.pdfFails = false;
-      opened.mockRestore();
+      state.requestFails = false;
     }
   });
 
@@ -192,17 +195,23 @@ describe("the PDF button", () => {
     const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     const tab = { closed: false, opener: null, location: { href: "" } };
     const opened = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-    show(OWN);
-    fireEvent.click(screen.getByRole("button", { name: "PDF / طباعة" }));
-    // Synchronous: the tab exists before the download resolves.
-    expect(opened).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(tab.location.href).toBe("blob:invoice"));
-    expect(revoked).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTimeAsync(60_000));
-    expect(revoked).toHaveBeenCalledWith("blob:invoice");
-    made.mockRestore();
-    revoked.mockRestore();
-    opened.mockRestore();
-    vi.useRealTimers();
+    state.requestAnswer = { status: "ready" };
+    try {
+      show(OWN);
+      fireEvent.click(screen.getByRole("button", { name: "تجهيز PDF" }));
+      fireEvent.click(await screen.findByRole("button", { name: "فتح PDF" }));
+      // Synchronous: the tab exists before the download resolves.
+      expect(opened).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(tab.location.href).toBe("blob:invoice"));
+      expect(revoked).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(revoked).toHaveBeenCalledWith("blob:invoice");
+    } finally {
+      state.requestAnswer = { status: "ready" };
+      made.mockRestore();
+      revoked.mockRestore();
+      opened.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

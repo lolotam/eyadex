@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { CreateInvoiceRequest } from "@eyadex/contracts/finance";
-import { errorCodeOf } from "@/shared/api/api-error";
+import { errorCodeOf, isPdfUnavailable } from "@/shared/api/api-error";
+import { createMockFinance } from "@/shared/api/mock/mock-finance";
 import { financeState } from "@/shared/api/mock/mock-finance-state";
 import {
   PLATFORM,
@@ -117,9 +118,21 @@ describe("finance F1 in the mock, as the API", () => {
     ).toBe("send_request_conflict");
   });
 
-  it("returns a PDF Blob for a visible invoice", async () => {
+  it("the default download refuses with the off marker; the enabled one delivers by request", async () => {
     const inv = await api.finance.issue(admin(), manual(), crypto.randomUUID());
-    const pdf = await api.finance.pdf(admin(), inv.id);
+    // The default binding is the API's default: no file, only the pdf_unavailable marker.
+    const refused = await api.finance.pdf(admin(), inv.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(isPdfUnavailable(refused)).toBe(true);
+    // The test mode is explicit: a request first, then the ready file the pipeline made.
+    const enabled = createMockFinance({ now: () => 1, readyAfterMs: 0 });
+    expect(await enabled.requestInvoicePdf(admin(), inv.id, crypto.randomUUID())).toEqual({
+      status: "pending",
+    });
+    expect(await enabled.invoicePdfStatus(admin(), inv.id)).toEqual({ status: "ready" });
+    const pdf = await enabled.pdf(admin(), inv.id);
     expect(pdf.type).toBe("application/pdf");
   });
 

@@ -17,15 +17,18 @@ import {
   financeState,
 } from "./mock-finance-state";
 import * as settings from "./mock-finance-settings";
-import { writeClinicAudit } from "./mock-audit";
-import { renderInvoicePdf } from "./mock-invoice-pdf";
 import { draftOf, editInvoice, issueInvoice, voidInvoice } from "./mock-invoice-writes";
+import { createMockInvoicePdf } from "./mock-invoice-pdf-routes";
+import type { MockInvoicePdfOptions } from "./mock-invoice-pdf-access";
 import { strip } from "./mock-invoice-view";
 import { settlementOf } from "./mock-settlement";
 import { parse } from "./mock-medical-access";
 import { resolvePlatformActor, writePlatformAudit } from "./mock-platform-actor";
 import { platformTotalsOf } from "./mock-platform-totals";
 import { delay, getState, newId, persist } from "./mock-store";
+
+/** The pipeline's test mode and what a requested file can end as (ADR-0044, web handoff). */
+export type { MockInvoicePdfOptions, MockInvoicePdfOutcome } from "./mock-invoice-pdf-access";
 
 function viewer(persona: Persona): FinanceAccess {
   const a = guardFinance(getState(), persona);
@@ -67,9 +70,14 @@ async function write<T>(run: () => T | Promise<T>): Promise<T> {
   return result;
 }
 
-export function createMockFinance(): FinanceApi {
+/**
+ * Without explicit test options, all three invoice PDF routes refuse authorized calls with
+ * `pdf_unavailable` to match the disabled API (ADR-0044 §2).
+ */
+export function createMockFinance(options?: MockInvoicePdfOptions | undefined): FinanceApi {
   const db = getState;
   return {
+    ...createMockInvoicePdf(options),
     prices: async (p) => (await delay(), settings.listPrices(db(), p)),
     setServicePrice: (p, id, priceMinor) =>
       write(() => settings.setServicePrice(db(), p, id, { priceMinor })),
@@ -170,23 +178,6 @@ export function createMockFinance(): FinanceApi {
           new Date(),
         ),
       ),
-    async pdf(persona, id) {
-      await delay();
-      const file = renderInvoicePdf(strip(db(), visibleInvoice(persona, id)));
-      // As the API: one `invoice.pdf_opened` row, only once the file exists, with no snapshot.
-      const a = viewer(persona);
-      writeClinicAudit(db(), {
-        clinicId: a.clinic.id,
-        actorName: a.actorName,
-        action: "invoice.pdf_opened",
-        entity: "invoice",
-        entityId: id,
-        before: null,
-        after: null,
-      });
-      persist();
-      return file;
-    },
     send: (persona, id, raw) =>
       write(() => {
         const invoice = visibleInvoice(persona, id);
