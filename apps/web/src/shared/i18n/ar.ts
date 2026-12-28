@@ -16,7 +16,6 @@ import { arAppointmentErrors, arAppointments } from "./ar-appointments";
 import { arVisits } from "./ar-visits";
 import { arScheduling, arSchedulingErrors } from "./ar-scheduling";
 import { arMedicalErrors } from "./ar-medical";
-
 import type { Dictionary } from "./dictionary";
 import { arReportExports } from "./ar-report-exports";
 import { arFinanceReports } from "./ar-finance-reports";
