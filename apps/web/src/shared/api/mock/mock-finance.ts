@@ -71,9 +71,8 @@ async function write<T>(run: () => T | Promise<T>): Promise<T> {
 }
 
 /**
- * The finance API of the mock. The invoice PDF pipeline is off unless `options` is given (ADR-0044 §2):
- * off, a status or a request answers the `pdf_unavailable` marker and the download renders at once, as
- * the server does in production today.
+ * Without explicit test options, all three invoice PDF routes refuse authorized calls with
+ * `pdf_unavailable` to match the disabled API (ADR-0044 §2).
  */
 export function createMockFinance(options?: MockInvoicePdfOptions | undefined): FinanceApi {
   const db = getState;

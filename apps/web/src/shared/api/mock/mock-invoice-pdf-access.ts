@@ -16,9 +16,8 @@ import { delay, type MockState } from "./mock-store";
 export type MockInvoicePdfOutcome = "ready" | "failed" | "cancelled" | "corrupt";
 
 /**
- * The pipeline's test mode. Without it the mock is off, as the server is by default (ADR-0044 §2): the
- * status and request routes answer the `pdf_unavailable` marker and the download renders at once. With
- * it every decision reads the given clock, so a test moves time itself.
+ * Only tests opt into the pipeline. Their clock controls every decision, including file expiry
+ * and rate limits, without changing the default off state of the preview.
  */
 export type MockInvoicePdfOptions = {
   /** The clock of every PDF decision (job time, expiry, the limiter's windows), in milliseconds. */
