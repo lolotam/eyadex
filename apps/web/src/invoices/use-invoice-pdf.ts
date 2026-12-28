@@ -197,28 +197,14 @@ export function useInvoicePdf(invoiceId: string) {
     };
   });
 
-  /**
-   * Reads the invoice again so the next request is for its current version (ADR-0044), and answers
-   * whether that read succeeded and is still this page's. A failed read answers false, whether the
-   * refetch throws or the detail query ends in an error, so nothing is sent on a stale invoice; so
-   * does a page that moved on meanwhile (another invoice, caller or session).
-   */
-  const refreshInvoice = async (mine: Memory): Promise<boolean> => {
-    const ticket = mine.ticket;
-    const detailKey = [...invoiceKeys.all, "detail", invoiceId];
-    try {
-      await queryClient.invalidateQueries({ queryKey: detailKey, refetchType: "active" });
-    } catch {
-      return false;
-    }
-    const state = queryClient.getQueryState(detailKey);
-    return (
-      memory.current === mine &&
-      mine.ticket === ticket &&
-      state !== undefined &&
-      !state.status.includes("error")
-    );
-  };
+  // Use the same key as useInvoice. A prefix can invalidate a query but cannot identify its result.
+  const refreshInvoice = () =>
+    queryClient.fetchQuery({
+      queryKey: [...invoiceKeys.all, "detail", invoiceId, persona.memberId],
+      queryFn: () => api.finance.getInvoice(persona, invoiceId),
+      staleTime: 0,
+      retry: false,
+    });
 
   return {
     phase,
@@ -260,15 +246,15 @@ export function useInvoicePdf(invoiceId: string) {
       mine.busy = true;
       setPhase({ name: "busy", step: "request" });
       void (async () => {
-        let fresh = false;
         try {
-          fresh = await refreshInvoice(mine);
+          await refreshInvoice();
+        } catch {
+          if (live(wait, ticket)) rest({ name: "new_copy" });
+          return;
         } finally {
           mine.busy = false;
         }
-        // Only the same page, with nothing rested meanwhile, may show or send what this read was for.
-        if (memory.current !== mine || mine.ticket !== ticket) return;
-        if (!fresh) return rest({ name: "new_copy" });
+        if (!live(wait, ticket)) return;
         mine.key = crypto.randomUUID();
         mine.since = null;
         await perform("request");
