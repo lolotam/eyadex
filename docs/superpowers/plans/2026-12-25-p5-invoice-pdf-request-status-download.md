@@ -4,6 +4,8 @@
 
 **Revision 2, 2026-12-25.** The plan was debated once by Gemini Neon High against `4e8aaf79`; ten objections (O1–O10) and their resolutions are in §10, and the sections they changed are marked **(rev. 2)**. The pull requests are now five: A, B, C1, C2, D. Spec Kit was not run; the gap is recorded and the existing Heavy process applies. PR #182 then landed on `main` as `2eb324e7`, so the base dependency of §1 is met.
 
+**Status, 2026-12-25.** All five pull requests are merged, each off: A = #240 (`27c60bc3`), B = #246 (`87750b6b`), C1 = #242 (`334d9f73`), C2 = #253 and #254 (`bdca9b40`, `232ee1b4`; split by spec files over one tree), D = #247 and #252 (`bcdd35bd`, `9999ef79`). Their follow-ups #256 (D22, D23 and D25 pinned; D32 equivalent) and #258 (the four P3 notes of C2's review) are merged too. Not done: P23–P25 need an authorized environment, P26 needs the web slice, and the web request flow waits for the `lovable` settlement (`.lovable/plan/pdf-cards-after-the-settlement-web-only-2026-12-25.md`, Card 3). Nothing here was tried on staging or production. The state of the whole PDF work is in `handoff-eyadex-invoice-pdf.md`.
+
 ## 1. Scope and prerequisites
 
 - Deliver the private API, contracts, disabled composition and proofs. Specify the adapter/UI handoff; Lovable builds the UI later. No public-link, receipt, send, financial mutation, report, outbox, renderer, worker scheduling, schema, grant, deployment or infrastructure change. The two apps must not import one another. Sources: `docs/superpowers/plans/2026-12-22-p4b3-invoice-pdf-worker-wiring.md:20,561–570,607–610,720` (**W** below); `handoff-eyadex-invoice-pdf.md:201–206`; `docs/adr/0039-worker-pdf-renderer-and-toolchain.md:41–55`.
