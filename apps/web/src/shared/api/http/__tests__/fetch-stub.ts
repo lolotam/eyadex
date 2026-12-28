@@ -11,7 +11,14 @@ export type Call = {
 };
 
 /** A fetch that answers from a queue (or by route) and records every request. */
-export function stubFetch(answer: (call: Call) => { status?: number; body?: unknown }) {
+export function stubFetch(
+  answer: (call: Call) => {
+    status?: number;
+    body?: unknown;
+    /** Response headers the transport must read (e.g. `Retry-After`). */
+    headers?: Record<string, string>;
+  },
+) {
   const calls: Call[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {
@@ -22,8 +29,11 @@ export function stubFetch(answer: (call: Call) => { status?: number; body?: unkn
       credentials: init?.credentials,
     };
     calls.push(call);
-    const { status = 200, body } = answer(call);
-    return new Response(body === undefined ? "" : JSON.stringify(body), { status });
+    const { status = 200, body, headers } = answer(call);
+    return new Response(body === undefined ? "" : JSON.stringify(body), {
+      status,
+      ...(headers === undefined ? {} : { headers }),
+    });
   });
   return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
 }

@@ -1,83 +1,75 @@
-import { useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useState } from "react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WebErrorCode } from "@eyadex/contracts/common";
-import { ApiError } from "@/shared/api/api-error";
-import { I18nProvider, useI18n } from "@/shared/i18n/i18n-provider";
-import { InvoicePdfAction } from "./invoice-pdf-action";
+import { ApiError, pdfUnavailableError } from "@/shared/api/api-error";
+import { useI18n } from "@/shared/i18n/i18n-provider";
+import {
+  AR,
+  deferred,
+  fakeTab,
+  financeOf,
+  pdfTest,
+  renderPdf,
+  statusRegion,
+} from "./invoice-pdf-action.test-kit";
 
-// The ApiClient is the network boundary; keep the download/tab helpers real.
-const api = vi.hoisted(() => ({ pdf: vi.fn<() => Promise<Blob>>() }));
-vi.mock("@/shared/api/api-provider", () => ({ useApi: () => ({ finance: api }) }));
+// The ApiClient is the network boundary; the tab helpers stay real (their own test file covers them).
+vi.mock("@/shared/api/api-provider", () => ({ useApi: () => ({ finance: pdfTest.finance }) }));
 vi.mock("@/shared/persona/persona-provider", () => ({
-  usePersona: () => ({ persona: { kind: "clinic_admin", clinicId: "synthetic", memberId: null } }),
+  usePersona: () => ({ persona: pdfTest.persona }),
+  useSession: () => ({ isLoading: false, session: { membershipId: pdfTest.membershipId } }),
 }));
 
-const messages = {
-  ar: {
-    pdf: "PDF / طباعة",
-    pending: "جارٍ تجهيز ملف PDF…",
-    retry: "إعادة محاولة فتح PDF",
-    pdf_busy: "إنشاء PDF مشغول حاليًا؛ حاول بعد لحظات.",
-    pdf_render_failed: "تعذّر إنشاء ملف PDF؛ حاول مرة تانية.",
-  },
-  en: {
-    pdf: "PDF / Print",
-    pending: "Preparing PDF…",
-    retry: "Retry opening PDF",
-    pdf_busy: "PDF generation is busy; try again shortly.",
-    pdf_render_failed: "The PDF could not be generated; try again.",
-  },
-};
 const blob = new Blob(["%PDF-synthetic"], { type: "application/pdf" });
 
+const EN = {
+  prepare: "Prepare PDF",
+  open: "Open PDF",
+  stopWaiting: "Stop waiting",
+  busyNote: "Preparing PDF…",
+  stillPreparing: "Still preparing the PDF…",
+  retry: "Retry opening PDF",
+  errorLine: "The PDF could not be opened",
+  pdf_render_failed: "The PDF could not be generated; try again.",
+};
+
+/** The page's own localized error line, driven by the control's `onErrorChange`. */
 function Feedback() {
-  const [error, setError] = useState<WebErrorCode | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const { tDynamic, setLang } = useI18n();
+  useEffect(() => {
+    pdfTest.report = setError;
+    return () => {
+      pdfTest.report = null;
+    };
+  }, []);
   return (
     <>
-      <InvoicePdfAction invoiceId="synthetic-invoice" onErrorChange={setError} />
       {error && <p role="alert">{tDynamic(`errors.${error}`)}</p>}
       <button onClick={() => setLang("en")}>English</button>
     </>
   );
 }
+
 function show(lang: "ar" | "en" = "ar") {
-  localStorage.setItem("eyadex:language", lang);
-  return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}
-    >
-      <I18nProvider manageDocument={false}>
-        <Feedback />
-      </I18nProvider>
-    </QueryClientProvider>,
-  );
+  return renderPdf({ lang, children: <Feedback /> });
 }
-function pendingDownload() {
-  let resolve!: (value: Blob) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<Blob>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
-function tab() {
-  const value = { closed: false, opener: {}, location: { href: "" }, close: vi.fn() };
-  value.close.mockImplementation(() => {
-    value.closed = true;
-  });
-  return value;
+
+/** A finance whose request answers `answer` at once: reused work, so no poll timer is needed. */
+function answeredAtOnce(answer: { status: "pending" | "ready" }) {
+  const request = vi.fn(() => Promise.resolve(answer));
+  const file = deferred<Blob>();
+  const openPdf = vi.fn(() => file.promise);
+  pdfTest.finance = financeOf({ requestInvoicePdf: request, pdf: openPdf });
+  return { request, file, openPdf };
 }
 
 beforeEach(() => {
-  api.pdf.mockReset();
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-pdf");
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
 });
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -86,96 +78,154 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("invoice PDF feedback", () => {
+describe("invoice PDF control, as the request flow", () => {
   it.each(["ar", "en"] as const)(
-    "shows accessible progress and suppresses repeat presses in %s",
+    "announces busy then pending, shows the stop control and refuses repeat presses in %s",
     async (lang) => {
-      const request = pendingDownload();
-      api.pdf.mockReturnValue(request.promise);
-      const windowTab = tab();
-      const open = vi.spyOn(window, "open").mockReturnValue(windowTab as unknown as Window);
+      const gate = deferred<{ status: "pending" }>();
+      const requestPdf = vi.fn(() => gate.promise);
+      pdfTest.finance = financeOf({ requestInvoicePdf: requestPdf });
       show(lang);
-      const button = await screen.findByRole("button", { name: messages[lang].pdf });
-      const status = screen.getByRole("status");
+      const prepare = await screen.findByRole("button", {
+        name: lang === "ar" ? AR.prepare : EN.prepare,
+      });
+      const status = statusRegion();
       expect(status).toHaveTextContent("");
       expect(status).toHaveAttribute("aria-live", "polite");
-      expect(button).toBeEnabled();
-      expect(button).toHaveAttribute("aria-busy", "false");
-      expect(button).not.toHaveAttribute("aria-describedby");
-      fireEvent.click(button);
-      fireEvent.click(button);
-      expect(await screen.findByRole("status")).toHaveTextContent(messages[lang].pending);
-      expect(screen.getByRole("status")).toBe(status);
-      expect(status).toHaveAttribute("aria-live", "polite");
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("aria-busy", "true");
-      expect(button).toHaveAttribute("aria-describedby", status.id);
-      // One gap between the button and its text, as before the region was always mounted.
+      expect(prepare).not.toHaveAttribute("disabled");
+      // One press: the second is refused while the call is in flight (#271: announced, not disabled).
+      fireEvent.click(prepare);
+      fireEvent.click(prepare);
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        lang === "ar" ? AR.preparing : EN.busyNote,
+      );
+      expect(statusRegion()).toBe(status);
+      expect(prepare).toHaveAttribute("aria-busy", "true");
+      expect(prepare).toHaveAttribute("aria-disabled", "true");
+      expect(prepare).not.toHaveAttribute("disabled");
+      expect(prepare).toHaveAttribute("aria-describedby", status.id);
       expect(status.className).toBe("ps-2 text-sm text-muted-foreground");
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(api.pdf).toHaveBeenCalledTimes(1);
-      await act(async () => request.resolve(blob));
+      expect(requestPdf).toHaveBeenCalledTimes(1);
+      await act(async () => gate.resolve({ status: "pending" }));
+      // The answer arrives: pending shows its note and the stop control, and a press is still refused.
+      await waitFor(() =>
+        expect(statusRegion()).toHaveTextContent(
+          lang === "ar" ? AR.stillPreparing : EN.stillPreparing,
+        ),
+      );
+      expect(
+        screen.getByRole("button", { name: lang === "ar" ? AR.stopWaiting : EN.stopWaiting }),
+      ).toBeTruthy();
+      fireEvent.click(prepare);
+      expect(requestPdf).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["ar", "en"] as const)(
+    "opens a ready file inside the click, points the tab at it and revokes the URL in %s",
+    async (lang) => {
+      const { file } = answeredAtOnce({ status: "ready" });
+      const windowTab = fakeTab();
+      const opened = vi.spyOn(window, "open").mockReturnValue(windowTab);
+      show(lang);
+      fireEvent.click(
+        await screen.findByRole("button", { name: lang === "ar" ? AR.prepare : EN.prepare }),
+      );
+      // A ready answer needs no poll: the next press is the open.
+      const open = await screen.findByRole("button", { name: lang === "ar" ? AR.open : EN.open });
+      fireEvent.click(open);
+      // The tab exists inside the click, before the download resolves.
+      expect(opened).toHaveBeenCalledTimes(1);
+      await act(async () => file.resolve(blob));
       await waitFor(() => expect(windowTab.location.href).toBe("blob:synthetic-pdf"));
-      expect(screen.getByRole("status")).toBe(status);
-      expect(status).toHaveTextContent("");
-      expect(status).toHaveAttribute("aria-live", "polite");
-      expect(status.className).toBe("text-sm text-muted-foreground");
-      expect(button).toBeEnabled();
-      expect(button).toHaveAttribute("aria-busy", "false");
-      expect(button).not.toHaveAttribute("aria-describedby");
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:synthetic-pdf");
+      expect(screen.getByRole("button", { name: lang === "ar" ? AR.open : EN.open })).toBeTruthy();
+      expect(statusRegion()).toHaveTextContent("");
     },
   );
 
-  it.each(["pdf_busy", "pdf_render_failed"] as const)(
-    "shows %s, closes only its failed tab and succeeds on retry",
-    async (code) => {
-      const first = pendingDownload();
-      const second = pendingDownload();
-      api.pdf.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-      const firstTab = tab(),
-        secondTab = tab();
-      vi.spyOn(window, "open")
-        .mockReturnValueOnce(firstTab as unknown as Window)
-        .mockReturnValueOnce(secondTab as unknown as Window);
-      show();
-      const status = screen.getByRole("status");
-      fireEvent.click(screen.getByRole("button", { name: messages.ar.pdf }));
-      await act(async () => first.reject(new ApiError(code)));
-      expect(await screen.findByRole("alert")).toHaveTextContent(messages.ar[code]);
-      expect(screen.getByRole("status")).toBe(status);
-      expect(status).toHaveTextContent("");
-      expect(status.className).toBe("text-sm text-muted-foreground");
-      const retryButton = screen.getByRole("button", { name: messages.ar.retry });
-      expect(retryButton).toBeEnabled();
-      expect(retryButton).toHaveAttribute("aria-busy", "false");
-      expect(retryButton).not.toHaveAttribute("aria-describedby");
-      expect(firstTab.close).toHaveBeenCalledTimes(1);
-      fireEvent.click(screen.getByRole("button", { name: "English" }));
-      expect(screen.getByRole("alert")).toHaveTextContent(messages.en[code]);
-      fireEvent.click(screen.getByRole("button", { name: messages.en.retry }));
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      expect(secondTab.close).not.toHaveBeenCalled();
-      await act(async () => second.resolve(blob));
-      await waitFor(() => expect(secondTab.location.href).toBe("blob:synthetic-pdf"));
-      expect(firstTab.location.href).toBe("");
-      expect(secondTab.close).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: messages.en.pdf })).toBeEnabled();
-      expect(screen.getByRole("status")).toHaveTextContent("");
-    },
-  );
+  it("closes only the failed open's tab, returns the focus and retries by hand", async () => {
+    const file = deferred<Blob>();
+    const second = deferred<Blob>();
+    const openPdf = vi.fn().mockReturnValueOnce(file.promise).mockReturnValueOnce(second.promise);
+    pdfTest.finance = financeOf({
+      requestInvoicePdf: vi.fn(() => Promise.resolve({ status: "ready" as const })),
+      pdf: openPdf,
+    });
+    const firstTab = fakeTab();
+    vi.spyOn(window, "open").mockReturnValueOnce(firstTab);
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: AR.prepare }));
+    fireEvent.click(await screen.findByRole("button", { name: AR.open }));
+    await act(async () => file.reject(new ApiError("pdf_render_failed")));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "تعذّر إنشاء ملف PDF؛ حاول مرة تانية.",
+    );
+    expect(firstTab.close).toHaveBeenCalledTimes(1);
+    expect(firstTab.location.href).toBe("");
+    // #271: after a failure the focus is back on the button, which is where the next step is.
+    expect(screen.getByRole("button", { name: AR.retry })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: AR.retry }));
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(EN.pdf_render_failed);
+    // The retry press has no popup to reuse: the file arrives as a download link instead.
+    fireEvent.click(screen.getByRole("button", { name: EN.retry }));
+    await act(async () => second.resolve(blob));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: EN.open })).toBeTruthy();
+    expect(firstTab.close).toHaveBeenCalledTimes(1);
+  });
 
-  it("closes the pending tab on unmount and discards a later response", async () => {
-    const request = pendingDownload();
-    api.pdf.mockReturnValue(request.promise);
-    const windowTab = tab();
-    vi.spyOn(window, "open").mockReturnValue(windowTab as unknown as Window);
+  it("falls back to a download link when the browser blocks the popup", async () => {
+    const { file } = answeredAtOnce({ status: "ready" });
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: AR.prepare }));
+    fireEvent.click(await screen.findByRole("button", { name: AR.open }));
+    await act(async () => file.resolve(blob));
+    // No tab: the shared helper hands the file to a download link instead, and the flow still rests.
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: AR.open })).toBeTruthy();
+    expect(statusRegion()).toHaveTextContent("");
+  });
+
+  it("closes the pending tab on unmount and discards the later file", async () => {
+    const { openPdf, file } = answeredAtOnce({ status: "ready" });
+    const windowTab = fakeTab();
+    vi.spyOn(window, "open").mockReturnValue(windowTab);
     const view = show();
-    fireEvent.click(screen.getByRole("button", { name: messages.ar.pdf }));
-    await waitFor(() => expect(api.pdf).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button", { name: AR.prepare }));
+    fireEvent.click(await screen.findByRole("button", { name: AR.open }));
+    await waitFor(() => expect(openPdf).toHaveBeenCalledTimes(1));
     view.unmount();
     expect(windowTab.close).toHaveBeenCalledTimes(1);
-    await act(async () => request.resolve(blob));
+    await act(async () => file.resolve(blob));
     expect(windowTab.location.href).toBe("");
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("shows the off marker in place and refuses presses until the server switches on", async () => {
+    const requestPdf = vi.fn(() => Promise.reject(pdfUnavailableError()));
+    pdfTest.finance = financeOf({ requestInvoicePdf: requestPdf });
+    show();
+    const prepare = await screen.findByRole("button", { name: AR.prepare });
+    fireEvent.click(prepare);
+    // The marker is its own sentence beside the button; the live region stays empty.
+    expect(await screen.findByText(AR.unavailable)).toBeTruthy();
+    expect(statusRegion()).toHaveTextContent("");
+    // The off marker is the control's own note: the page shows no error line for it.
+    expect(pdfTest.lastError).toBeNull();
+    expect(prepare).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(prepare);
+    expect(requestPdf).toHaveBeenCalledTimes(1);
   });
 });
