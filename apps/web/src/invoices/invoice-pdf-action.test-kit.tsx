@@ -44,7 +44,6 @@ export const AR = {
   failed: "تعذّر التجهيز",
   cancelled: "اتلغى التجهيز",
   unavailable: "ملف PDF مش متاح حاليًا",
-  busyNote: "السيرفر مشغول. هنحاول تلقائيًا…",
   retry: "إعادة محاولة فتح PDF",
   errorLine: "تعذّر فتح ملف PDF",
 } as const;
@@ -95,9 +94,10 @@ function Harness({
   // `pdfTest`, so the harness and the control always read the same script.
   const api = useApi();
   const { persona } = usePersona();
-  // The invoice detail the «new copy» refresh must await: the probe mounts the same query shape.
+  // The invoice detail the «new copy» refresh must await: the probe mounts the same query shape
+  // as invoice-queries.ts, whose key ends with the caller's resolved member id.
   const detail = useQuery({
-    queryKey: [...invoiceKeys.all, "detail", invoiceId, pdfTest.membershipId],
+    queryKey: [...invoiceKeys.all, "detail", invoiceId, persona.memberId],
     queryFn: () => api.finance.getInvoice(persona, invoiceId),
     enabled: watchDetail,
     retry: false,

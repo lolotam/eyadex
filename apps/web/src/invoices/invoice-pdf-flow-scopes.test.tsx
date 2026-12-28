@@ -132,36 +132,40 @@ describe("identity, staleness and refusals of the invoice PDF flow", () => {
     await screen.findByRole("button", { name: AR.open });
   });
 
-  // Spec (plan line 131): «اطلب نسخة جديدة» refreshes the invoice FIRST, then POSTs with a fresh
-  // key. The candidate failure documents the immediate POST the code does now.
   it("new_copy: awaits the invoice refresh before the new request", async () => {
-    const refresh = deferred<InvoicePdfStatus>();
+    // The refresh's read never settles on its own: the test releases it when the wait is proven.
+    const refresh = deferred<{ id: string; version: number }>();
     let invoices = 0;
     let requests = 0;
     pdfTest.finance = financeOf({
       requestInvoicePdf: vi.fn((): Promise<InvoicePdfStatus> => {
         requests += 1;
         // The first press's request answers with no current file; the new copy's POST waits below.
-        return requests === 1 ? Promise.resolve({ status: "request_required" }) : refresh.promise;
+        return requests === 1
+          ? Promise.resolve({ status: "request_required" })
+          : Promise.resolve({ status: "pending" });
       }),
       getInvoice: vi.fn(() => {
         invoices += 1;
         // The first read is the page's own; the refresh's read is the one that must be awaited.
-        return invoices === 1
-          ? Promise.resolve({ id: INVOICE, version: 1 } as never)
-          : new Promise<never>(() => undefined);
+        // The stub carries only what the flow reads; the shape cast keeps the probe's types quiet.
+        return (
+          invoices === 1 ? Promise.resolve({ id: INVOICE, version: 1 }) : refresh.promise
+        ) as Promise<never>;
       }),
     });
     renderPdf({ invoiceId: INVOICE, watchDetail: true });
+    // The initial read settles first: only the second call is the refresh's.
+    await waitFor(() => expect(pdfTest.finance.getInvoice).toHaveBeenCalledTimes(1));
     press(AR.prepare);
-    await screen.findByRole("status");
     await waitFor(() => expect(screen.getByRole("button", { name: AR.newCopy })).toBeTruthy());
     press(AR.newCopy);
     await waitFor(() => expect(pdfTest.finance.getInvoice).toHaveBeenCalledTimes(2));
-    // The refresh is still running: the new request must not have started yet.
+    // The refresh is still running: nothing may be sent yet, on a timer or otherwise.
     await act(async () => vi.advanceTimersByTimeAsync(1_000));
     expect(requests).toBe(1);
-    await act(async () => refresh.resolve({ status: "pending" }));
+    // The read settles: only now the new request goes out, for the current invoice.
+    await act(async () => refresh.resolve({ id: INVOICE, version: 2 }));
     await waitFor(() => expect(requests).toBe(2));
   });
 });

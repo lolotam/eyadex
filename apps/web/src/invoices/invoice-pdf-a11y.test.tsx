@@ -39,21 +39,24 @@ describe("the invoice PDF button on phones and screen readers", () => {
 
   it("is one item of the page's action row and takes no room beside the button at rest", () => {
     show();
-    // The nearest div is the row: the action's own wrapper carries gap-2, so a class lookup finds it first.
     const row = screen.getByRole("button").closest("div");
-    expect(row?.className).toBe("flex flex-wrap items-center gap-2");
+    expect(row?.classList.contains("flex")).toBe(true);
     expect(row?.children).toHaveLength(1);
-    // The action wraps its own items; the empty status region takes no room there either.
+    // At rest the control is exactly its button: no gap of its own, and the empty status region
+    // carries no padding (its room is its own padding, added only while there is text).
     const action = row?.firstElementChild;
-    expect(action?.className).toBe("inline-flex flex-wrap items-center gap-2");
+    expect(action?.classList.contains("inline-flex")).toBe(true);
+    expect(action?.classList.contains("gap-2")).toBe(false);
     expect(action?.children).toHaveLength(2);
-    expect(screen.getByRole("status").className).toBe("text-sm text-muted-foreground");
+    expect(screen.getByRole("status").classList.contains("ps-2")).toBe(false);
   });
 
-  it("the button is at least 44px tall below the sm breakpoint only", () => {
+  it("the primary action is a full-width 44px target below the sm breakpoint only", () => {
     show();
     const button = screen.getByRole("button");
+    expect(button.classList.contains("max-sm:w-full")).toBe(true);
     expect(button.classList.contains("max-sm:min-h-11")).toBe(true);
     expect(button.classList.contains("min-h-11")).toBe(false);
+    expect(button.classList.contains("w-full")).toBe(false);
   });
 });

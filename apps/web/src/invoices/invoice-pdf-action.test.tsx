@@ -146,7 +146,7 @@ describe("invoice PDF control, as the request flow", () => {
     },
   );
 
-  it("closes only the failed open's tab, returns the focus and retries by hand", async () => {
+  it("closes the failed open's tab, returns the focus, and the retry opens a fresh tab", async () => {
     const file = deferred<Blob>();
     const second = deferred<Blob>();
     const openPdf = vi.fn().mockReturnValueOnce(file.promise).mockReturnValueOnce(second.promise);
@@ -154,11 +154,13 @@ describe("invoice PDF control, as the request flow", () => {
       requestInvoicePdf: vi.fn(() => Promise.resolve({ status: "ready" as const })),
       pdf: openPdf,
     });
-    const firstTab = fakeTab();
-    vi.spyOn(window, "open").mockReturnValueOnce(firstTab);
-    const anchorClick = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
+    // A failed tab is closed for good: the retry press opens its own tab inside the click.
+    const tabs: Array<ReturnType<typeof fakeTab>> = [];
+    vi.spyOn(window, "open").mockImplementation(() => {
+      const next = fakeTab();
+      tabs.push(next);
+      return next;
+    });
     show();
     fireEvent.click(await screen.findByRole("button", { name: AR.prepare }));
     fireEvent.click(await screen.findByRole("button", { name: AR.open }));
@@ -166,20 +168,21 @@ describe("invoice PDF control, as the request flow", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "تعذّر إنشاء ملف PDF؛ حاول مرة تانية.",
     );
-    expect(firstTab.close).toHaveBeenCalledTimes(1);
-    expect(firstTab.location.href).toBe("");
+    expect(tabs[0]?.close).toHaveBeenCalledTimes(1);
+    expect(tabs[0]?.location.href).toBe("");
     // #271: after a failure the focus is back on the button, which is where the next step is.
     expect(screen.getByRole("button", { name: AR.retry })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: AR.retry }));
     fireEvent.click(screen.getByRole("button", { name: "English" }));
     expect(screen.getByRole("alert")).toHaveTextContent(EN.pdf_render_failed);
-    // The retry press has no popup to reuse: the file arrives as a download link instead.
+    // The retry press opens the tab inside the click again, and the file lands in that new tab.
     fireEvent.click(screen.getByRole("button", { name: EN.retry }));
     await act(async () => second.resolve(blob));
-    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(tabs[1]?.location.href).toBe("blob:synthetic-pdf"));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: EN.open })).toBeTruthy();
-    expect(firstTab.close).toHaveBeenCalledTimes(1);
+    expect(tabs).toHaveLength(2);
+    expect(tabs[1]?.close).not.toHaveBeenCalled();
   });
 
   it("falls back to a download link when the browser blocks the popup", async () => {

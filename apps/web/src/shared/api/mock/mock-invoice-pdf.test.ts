@@ -118,35 +118,16 @@ describe("the invoice PDF routes with the pipeline off (ADR-0044 §2)", () => {
     expect(openedRows()).toBe(0);
   });
 
-  it("the synchronous open stays: one audit row per delivered file", async () => {
+  it("the default download refuses with the same marker and writes no row", async () => {
     const invoice = await issueInvoice();
-    const file = await off.pdf(admin(), invoice.id);
-    expect(file.type).toBe("application/pdf");
-    const [row] = getState().clinicAudit.filter((r) => r.action === "invoice.pdf_opened");
-    expect(row).toMatchObject({
-      entity: "invoice",
-      entityId: invoice.id,
-      before: null,
-      after: null,
-    });
-    // An edit that landed before the call is the current version: the new file is delivered again,
-    // with its own audit row (the mid-wait edit is the recheck's case, not this route's).
-    await off.edit(admin(), invoice.id, invoice.version, {
-      lines: [
-        {
-          kind: "free",
-          descriptionAr: "بند",
-          descriptionEn: "Item",
-          quantity: 2,
-          unitPriceMinor: "1000",
-          discount: null,
-        },
-      ],
-      invoiceDiscount: null,
-    });
-    const again = await off.pdf(admin(), invoice.id);
-    expect(again.type).toBe("application/pdf");
-    expect(openedRows()).toBe(2);
+    const error = await off.pdf(admin(), invoice.id).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isPdfUnavailable(error)).toBe(true);
+    // No file was rendered, so nothing was opened: the audit stays empty while off.
+    expect(openedRows()).toBe(0);
   });
 });
 

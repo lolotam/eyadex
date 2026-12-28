@@ -136,9 +136,7 @@ describe("the invoice PDF flow on the control", () => {
     await waitFor(() => expect(windowTab.location.href).toBe("blob:synthetic-pdf"));
   });
 
-  // Spec (P5 handoff, plan line 130): 429 pauses until `Retry-After`, then the USER repeats the
-  // call; no automatic POST. The candidate failure documents the automatic retry the code does now.
-  it("429: waits out `Retry-After` and retries only by hand, with the same key", async () => {
+  it("429: honours `Retry-After`, then the user retries by hand with the same key", async () => {
     const keys: string[] = [];
     const requestPdf = vi.fn((_p: unknown, _id: string, key: string): Promise<InvoicePdfStatus> => {
       keys.push(key);
@@ -151,19 +149,25 @@ describe("the invoice PDF flow on the control", () => {
     press(AR.prepare);
     await screen.findByRole("status");
     await waitFor(() => expect(requestPdf).toHaveBeenCalledTimes(1));
-    // Out the named five seconds: nothing may be sent again on its own.
+    // During the server's named wait the button is unavailable and offers only the manual retry.
+    const retry = await screen.findByRole("button", { name: AR.retry });
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(retry);
+    expect(requestPdf).toHaveBeenCalledTimes(1);
+    // Out the named five seconds the hold lifts; the page has sent nothing on its own meanwhile.
     await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByRole("button", { name: AR.retry })).toHaveAttribute(
+      "aria-disabled",
+      "false",
+    );
     expect(requestPdf).toHaveBeenCalledTimes(1);
     // The press is the user's: the same call, with the same one intent.
-    const prepare = screen.getByRole("button", { name: AR.prepare });
-    expect(prepare).toHaveAttribute("aria-disabled", "false");
-    press(AR.prepare);
+    press(AR.retry);
     await waitFor(() => expect(requestPdf).toHaveBeenCalledTimes(2));
     expect(keys[1]).toBe(keys[0]);
   });
 
-  // Spec: `pdf_busy` waits its two seconds, then the user repeats the open; no automatic open.
-  it("pdf_busy on open: waits two seconds and opens only by hand again", async () => {
+  it("pdf_busy on open: waits its two seconds, then the user opens again, tab inside the click", async () => {
     const openPdf = vi
       .fn<() => Promise<Blob>>()
       .mockRejectedValueOnce(new ApiError("pdf_busy", undefined, {}, 2))
@@ -172,18 +176,27 @@ describe("the invoice PDF flow on the control", () => {
       requestInvoicePdf: vi.fn(() => Promise.resolve({ status: "ready" as const })),
       pdf: openPdf,
     });
-    const windowTab = fakeTab();
-    vi.spyOn(window, "open").mockReturnValue(windowTab);
+    // A failed tab is closed for good: the retry press opens its own tab inside the click.
+    const tabs: Array<ReturnType<typeof fakeTab>> = [];
+    vi.spyOn(window, "open").mockImplementation(() => {
+      const next = fakeTab();
+      tabs.push(next);
+      return next;
+    });
     renderPdf();
     press(AR.prepare);
-    const open = await screen.findByRole("button", { name: AR.open });
-    fireEvent.click(open);
+    fireEvent.click(await screen.findByRole("button", { name: AR.open }));
     await waitFor(() => expect(openPdf).toHaveBeenCalledTimes(1));
+    // During the busy wait the hold is on, and the page opens nothing on its own.
+    fireEvent.click(screen.getByRole("button", { name: AR.retry }));
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(openPdf).toHaveBeenCalledTimes(1);
-    expect(window.open).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: AR.open }));
+    expect(tabs).toHaveLength(1);
+    // Out the wait the user's press opens the tab inside the click again.
+    fireEvent.click(screen.getByRole("button", { name: AR.retry }));
     await waitFor(() => expect(openPdf).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(windowTab.location.href).toBe("blob:synthetic-pdf"));
+    await waitFor(() => expect(tabs[1]?.location.href).toBe("blob:synthetic-pdf"));
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]?.close).toHaveBeenCalledTimes(1);
   });
 });
