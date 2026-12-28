@@ -1,83 +1,78 @@
 import { useEffect, useId, useRef } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { FileDown, LoaderCircle } from "lucide-react";
 import type { WebErrorCode } from "@eyadex/contracts/common";
 import { Button } from "@/components/ui/button";
-import { errorCodeOf } from "@/shared/api/api-error";
-import { useApi } from "@/shared/api/api-provider";
 import { useI18n } from "@/shared/i18n/i18n-provider";
-import { usePersona } from "@/shared/persona/persona-provider";
-import { closePdfTab, openPdfTab, showPdf } from "./invoice-pdf-tab";
+import { labelOf, noteOf } from "./invoice-pdf-labels";
+import { useInvoicePdf } from "./use-invoice-pdf";
 
 type Props = {
   invoiceId: string;
+  /** Every failure except the off marker, for the page's own localized error line. */
   onErrorChange: (code: WebErrorCode | null) => void;
 };
 
-/** The synchronous download contract: pending work stays visible and retries are explicit. */
+/**
+ * The invoice PDF control (ADR-0044): one button, an always-mounted live region, and a way to stop
+ * waiting. A press requests the file; a ready file opens by a fresh press, inside the click.
+ */
 export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
-  const api = useApi();
-  const { persona } = usePersona();
   const { t } = useI18n();
   const statusId = useId();
-  const mounted = useRef(true);
-  const inFlight = useRef(false);
-  const pendingTab = useRef<Window | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pdf = useInvoicePdf(invoiceId);
+  const { phase } = pdf;
+  // #271: a natively disabled button cannot keep the focus, so the busy state is announced rather
+  // than enforced by `disabled`; the hook refuses a press while a call is in flight.
+  const busy = phase.name === "busy" || phase.name === "pending";
+  const note = noteOf(phase);
+  // The page shows every failure in its own localized line; the off marker is shown here instead.
+  const reported: WebErrorCode | null =
+    phase.name === "error" ? (phase.code as WebErrorCode) : null;
+  // The return value of a callback is never React's: an arrow with a block body returns nothing,
+  // so a caller whose callback returns a value (a state setter does) is not taken for a cleanup.
   useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      closePdfTab(pendingTab.current);
-      pendingTab.current = null;
-    };
-  }, []);
-  const pdf = useMutation({
-    mutationFn: (_tab: Window | null) => api.finance.pdf(persona, invoiceId),
-    onMutate: () => {
-      if (mounted.current) onErrorChange(null);
-    },
-    onSuccess: (blob, tab) => {
-      if (!mounted.current) return;
-      pendingTab.current = null;
-      showPdf(tab, blob, `${invoiceId}.pdf`);
-    },
-    onError: (error, tab) => {
-      closePdfTab(tab);
-      pendingTab.current = null;
-      if (mounted.current) onErrorChange(errorCodeOf(error));
-    },
-    onSettled: () => {
-      inFlight.current = false;
-    },
-  });
+    onErrorChange(reported);
+  }, [onErrorChange, reported]);
+  // After a failure the focus returns to the button, which is where the next step now is (#271).
+  const failed =
+    phase.name === "error" ||
+    phase.name === "unavailable" ||
+    phase.name === "failed" ||
+    phase.name === "cancelled";
+  useEffect(() => {
+    if (failed) button.current?.focus();
+  }, [failed]);
 
-  // One element in the page's action row, which spaces its items with a gap: as a second child, the
-  // always-mounted but empty status would open a gap beside the button.
   return (
-    <span className="inline-flex items-center">
+    // One element in the page's action row, which spaces its items with a gap: as a second child, the
+    // always-mounted but empty status would open a gap beside the button.
+    <span className="inline-flex flex-wrap items-center gap-2">
       <Button
+        ref={button}
         variant="outline"
         size="sm"
         className="max-sm:min-h-11"
-        disabled={pdf.isPending}
-        aria-busy={pdf.isPending}
-        aria-describedby={pdf.isPending ? statusId : undefined}
-        onClick={() => {
-          // The ref also blocks a second click before React renders the disabled state.
-          if (inFlight.current) return;
-          inFlight.current = true;
-          const tab = openPdfTab();
-          pendingTab.current = tab;
-          pdf.mutate(tab);
-        }}
+        aria-disabled={busy || !pressable(phase)}
+        aria-busy={busy}
+        aria-describedby={note ? statusId : undefined}
+        onClick={pdf.press}
       >
-        {pdf.isPending ? (
+        {busy ? (
           <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
         ) : (
           <FileDown className="size-4" aria-hidden />
         )}
-        {t(pdf.isError ? "finance.detail.pdfRetry" : "finance.detail.pdf")}
+        {t(labelOf(phase))}
       </Button>
+      {phase.name === "pending" && (
+        <Button variant="ghost" size="sm" className="max-sm:min-h-11" onClick={pdf.stop}>
+          {t("finance.detail.pdfStopWaiting")}
+        </Button>
+      )}
+      {phase.name === "unavailable" && (
+        <span className="text-sm text-muted-foreground">{t("finance.detail.pdfUnavailable")}</span>
+      )}
       {/* Always mounted: a live region created together with its text is often not announced. */}
       <span
         id={statusId}
@@ -85,11 +80,21 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
         aria-live="polite"
         className={
           // A flex item keeps its padding when empty, so the room is taken only while there is text.
-          pdf.isPending ? "ps-2 text-sm text-muted-foreground" : "text-sm text-muted-foreground"
+          note ? "ps-2 text-sm text-muted-foreground" : "text-sm text-muted-foreground"
         }
       >
-        {pdf.isPending ? t("finance.detail.pdfPreparing") : ""}
+        {note ? t(note) : ""}
       </span>
     </span>
   );
+}
+
+/**
+ * False while a press would do nothing. Kept in step with the hook's own `press`, which refuses the
+ * same phases: a refusal, a call the page repeats by itself, and the off marker (nothing can be
+ * prepared until the server switches the feature on).
+ */
+function pressable(phase: Parameters<typeof labelOf>[0]): boolean {
+  if (phase.name === "unavailable") return false;
+  return phase.name !== "error" || (!phase.final && !phase.retrying);
 }
