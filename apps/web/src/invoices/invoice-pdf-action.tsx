@@ -45,14 +45,16 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
   }, [failed]);
 
   return (
-    // One element in the page's action row, which spaces its items with a gap: as a second child, the
-    // always-mounted but empty status would open a gap beside the button.
-    <span className="inline-flex flex-wrap items-center gap-2">
+    // One element in the page's action row, which spaces its items with a gap. Nothing here opens
+    // room while there is nothing to show: the room of each part is its own padding, added only
+    // while that part has text, so an idle control is exactly its button.
+    <span className="inline-flex max-sm:w-full flex-wrap items-center">
       <Button
         ref={button}
         variant="outline"
         size="sm"
-        className="max-sm:min-h-11"
+        // Below the sm breakpoint the one action takes the whole row (P5: full-width primary action).
+        className="max-sm:min-h-11 max-sm:w-full"
         aria-disabled={busy || !pressable(phase)}
         aria-busy={busy}
         aria-describedby={note ? statusId : undefined}
@@ -66,12 +68,20 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
         {t(labelOf(phase))}
       </Button>
       {phase.name === "pending" && (
-        <Button variant="ghost" size="sm" className="max-sm:min-h-11" onClick={pdf.stop}>
+        <Button
+          variant="ghost"
+          size="sm"
+          // Also full width on a phone: it sits under the primary action, not squeezed beside it.
+          className="max-sm:min-h-11 max-sm:w-full ps-2"
+          onClick={pdf.stop}
+        >
           {t("finance.detail.pdfStopWaiting")}
         </Button>
       )}
       {phase.name === "unavailable" && (
-        <span className="text-sm text-muted-foreground">{t("finance.detail.pdfUnavailable")}</span>
+        <span className="ps-2 text-sm text-muted-foreground">
+          {t("finance.detail.pdfUnavailable")}
+        </span>
       )}
       {/* Always mounted: a live region created together with its text is often not announced. */}
       <span
@@ -91,10 +101,10 @@ export function InvoicePdfAction({ invoiceId, onErrorChange }: Props) {
 
 /**
  * False while a press would do nothing. Kept in step with the hook's own `press`, which refuses the
- * same phases: a refusal, a call the page repeats by itself, and the off marker (nothing can be
+ * same phases: a refusal, the rest of a server-named wait, and the off marker (nothing can be
  * prepared until the server switches the feature on).
  */
 function pressable(phase: Parameters<typeof labelOf>[0]): boolean {
   if (phase.name === "unavailable") return false;
-  return phase.name !== "error" || (!phase.final && !phase.retrying);
+  return phase.name !== "error" || (!phase.final && !phase.held);
 }

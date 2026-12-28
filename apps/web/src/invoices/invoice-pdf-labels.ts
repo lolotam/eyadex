@@ -12,7 +12,8 @@ export function labelOf(phase: PdfPhase): TranslationKey {
       return "finance.detail.pdfNewCopy";
     case "error":
       if (phase.final) return "finance.detail.pdfError";
-      if (phase.retrying) return "finance.detail.pdfBusyNote";
+      // A server-named wait: the sentence stays «إعادة المحاولة», and the button is unavailable
+      // until the wait is over. The page never repeats the call by itself.
       return "finance.detail.pdfRetry";
     // idle, busy, pending, failed, cancelled, unavailable: the request is what the button offers.
     default:

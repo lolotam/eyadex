@@ -23,6 +23,8 @@ type Memory = {
   tab: Window | null;
   /** Counts every rest, so an answer of a call made before a rest is never shown after it. */
   ticket: number;
+  /** A call is in flight. Set on the ref at once, so a second press in the same tick is refused. */
+  busy: boolean;
 };
 
 /** The three calls of the flow, each with its cancellation. */
@@ -39,11 +41,6 @@ function call(
   return api.finance.requestInvoicePdf(persona, invoiceId, key, signal);
 }
 
-/** The call a server-named wait repeats: the one that was refused. */
-function stepOf(phase: PdfPhase): Step {
-  return phase.name === "error" ? phase.step : "status";
-}
-
 /**
  * The invoice PDF as the P5 handoff contract describes it (ADR-0044): one click requests the
  * current file, only the status is read on a timer, and a ready file opens by a fresh click.
@@ -55,7 +52,13 @@ export function useInvoicePdf(invoiceId: string) {
   const scope = usePdfScope(invoiceId);
   const { wait, owns } = usePdfWait(scope);
   const queryClient = useQueryClient();
-  const memory = useRef<Memory>({ key: crypto.randomUUID(), since: null, tab: null, ticket: 0 });
+  const memory = useRef<Memory>({
+    key: crypto.randomUUID(),
+    since: null,
+    tab: null,
+    ticket: 0,
+    busy: false,
+  });
   const [phase, setPhase] = useState<PdfPhase>({ name: "idle" });
   // The memory belongs to one scope: a new scope starts from nothing, before anything is shown.
   const memoryFor = useRef(scope);
@@ -63,7 +66,13 @@ export function useInvoicePdf(invoiceId: string) {
     memoryFor.current = scope;
     // The tab of the old scope is nobody's now; it must not stay open over the new one.
     closePdfTab(memory.current.tab);
-    memory.current = { key: crypto.randomUUID(), since: null, tab: null, ticket: 0 };
+    memory.current = {
+      key: crypto.randomUUID(),
+      since: null,
+      tab: null,
+      ticket: 0,
+      busy: false,
+    };
   }
   const shownFor = useRef(scope);
   if (shownFor.current !== scope) {
@@ -83,28 +92,37 @@ export function useInvoicePdf(invoiceId: string) {
   const rest = (next: PdfPhase) => {
     wait.halt();
     memory.current.ticket += 1;
+    memory.current.busy = false;
     setPhase(next);
   };
 
   /** One call. Its answer and its failure both reach `apply` once, and only while they are live. */
   const perform = async (step: Step, tab: Window | null = null): Promise<void> => {
     const started = wait;
-    const ticket = memory.current.ticket;
+    const mine = memory.current;
+    const ticket = mine.ticket;
     // The tab is this open's alone: a late answer can close it, and never a tab a later open made.
     const ownTab = () => {
-      if (memory.current.tab === tab) memory.current.tab = null;
+      if (mine.tab === tab) mine.tab = null;
       closePdfTab(tab);
     };
+    // Set on the render's ref at once, not on the phase React renders later: two presses in one
+    // tick make one call. Every exit below clears it, and only on the memory this call started
+    // under: a scope change replaces that memory, and a call of the new scope owns its own flag.
+    mine.busy = true;
     setPhase({ name: "busy", step });
     try {
-      const answer = await call(api, persona, invoiceId, memory.current.key, step, started.call());
+      const answer = await call(api, persona, invoiceId, mine.key, step, started.call());
       // Not ours any more (stopped, scope changed, unmounted), or anything but the file: an open
       // that does not show the file leaves no empty tab behind.
-      if (!live(started, ticket)) return ownTab();
+      if (!live(started, ticket)) {
+        ownTab();
+        return;
+      }
       started.answered();
       if (answer instanceof Blob) {
         showPdf(tab, answer, `${invoiceId}.pdf`);
-        memory.current.tab = null;
+        mine.tab = null;
         return rest({ name: "ready" });
       }
       ownTab();
@@ -114,10 +132,15 @@ export function useInvoicePdf(invoiceId: string) {
       if (!live(started, ticket)) return;
       started.answered();
       apply(started, ticket, decideFailure(error, step));
+    } finally {
+      mine.busy = false;
     }
   };
 
-  /** Shows a decision's phase, and makes its one move when it has one. */
+  /**
+   * Shows a decision's phase. The page never repeats a call by itself: a server-named wait only
+   * keeps the button unavailable (`held`) until it is over, and the next call is the user's press.
+   */
   const apply = (started: Wait, ticket: number, decision: Decision) => {
     const next = decision.phase;
     // Only a file still being prepared is waited for; any other answer starts the clock afresh.
@@ -126,10 +149,15 @@ export function useInvoicePdf(invoiceId: string) {
       setPhase(next);
       return schedule(started, ticket);
     }
-    if (decision.againMs === null) return rest(next);
-    setPhase(next);
-    started.after(decision.againMs, () => {
-      if (live(started, ticket)) void perform(stepOf(next));
+    rest(next);
+    const { holdMs } = decision;
+    if (holdMs === null) return;
+    // No call is in flight any more: the timer below only lifts the hold, so it must not be able
+    // to cancel a call the user starts meanwhile. `rest` already halted the wait's activity.
+    started.after(holdMs, () => {
+      setPhase((shown) =>
+        shown.name === "error" && shown.held ? { ...shown, held: false } : shown,
+      );
     });
   };
 
@@ -138,18 +166,21 @@ export function useInvoicePdf(invoiceId: string) {
     if (document.hidden || !navigator.onLine) {
       return rest({ name: "waiting", why: document.hidden ? "hidden" : "offline" });
     }
-    const waited = Date.now() - (memory.current.since ?? Date.now());
-    if (!withinWaitLimit(waited)) return rest({ name: "waiting", why: "timeout" });
-    started.after(nextPollDelayMs(waited), () => {
-      // Checked here and now, not only when the interval was set: the page may have been hidden
-      // or gone offline while the timer ran, and a hidden page reads nothing.
+    started.after(nextPollDelayMs(waitedMs()), () => {
+      // Checked here and now, not only when the interval was set: the page may have been hidden or
+      // gone offline, or the browser may have run this timer late. A hidden page reads nothing, and
+      // no read ever starts past the six-minute bound, however long the pause was.
       if (!live(started, ticket)) return;
       if (document.hidden || !navigator.onLine) {
         return rest({ name: "waiting", why: document.hidden ? "hidden" : "offline" });
       }
+      if (!withinWaitLimit(waitedMs())) return rest({ name: "waiting", why: "timeout" });
       void perform("status");
     });
   };
+
+  /** How long the server has been preparing the file, pauses included: the bound is never extended. */
+  const waitedMs = () => Date.now() - (memory.current.since ?? Date.now());
 
   // A hidden page or a lost connection stops the wait at once (ADR-0044: pause when hidden or
   // offline), not at the next tick. The server's work goes on; the user checks the status by hand.
@@ -165,24 +196,39 @@ export function useInvoicePdf(invoiceId: string) {
       window.removeEventListener("offline", interrupt);
     };
   });
-  // The timer's own check covers a page already hidden when the interval was set; the listener
-  // above covers one hidden while the timer runs. Both end in the same resting phase.
 
-  /** Reads the invoice again, so the next request is for its current version (ADR-0044). */
-  const refreshInvoice = () =>
-    void queryClient.invalidateQueries({ queryKey: [...invoiceKeys.all, "detail", invoiceId] });
+  /**
+   * Reads the invoice again so the next request is for its current version (ADR-0044), and answers
+   * whether that read succeeded and is still this page's. A failed read answers false, whether the
+   * refetch throws or the detail query ends in an error, so nothing is sent on a stale invoice; so
+   * does a page that moved on meanwhile (another invoice, caller or session).
+   */
+  const refreshInvoice = async (mine: Memory): Promise<boolean> => {
+    const ticket = mine.ticket;
+    const detailKey = [...invoiceKeys.all, "detail", invoiceId];
+    try {
+      await queryClient.invalidateQueries({ queryKey: detailKey, refetchType: "active" });
+    } catch {
+      return false;
+    }
+    const state = queryClient.getQueryState(detailKey);
+    return (
+      memory.current === mine &&
+      mine.ticket === ticket &&
+      state !== undefined &&
+      !state.status.includes("error")
+    );
+  };
 
   return {
     phase,
     /** The button. A ready file opens its tab inside the click, before anything is awaited. */
     press: () => {
-      if (phase.name === "busy" || phase.name === "pending") return;
-      // Nothing to press while the page repeats a call by itself: a press would only duplicate it,
-      // and after a refusal nothing about the file may be asked again from this page.
-      if (
-        phase.name === "unavailable" ||
-        (phase.name === "error" && (phase.final || phase.retrying))
-      )
+      // The single-flight guard reads the ref, not the rendered phase: two presses before React
+      // renders the busy state make one call, never two.
+      if (memory.current.busy || phase.name === "pending") return;
+      // Nothing to press after a refusal or the off marker, or until a server-named wait is over.
+      if (phase.name === "unavailable" || (phase.name === "error" && (phase.final || phase.held)))
         return;
       if (phase.name === "ready") {
         const tab = openPdfTab();
@@ -190,16 +236,43 @@ export function useInvoicePdf(invoiceId: string) {
         return void perform("open", tab);
       }
       if (phase.name === "waiting") return void perform("status");
-      // A fault of one call is repeated as it was: the same call, and the same key for a request.
+      // A fault of one call is repeated as it was: the same call, and the same key for a request. An
+      // open is always a click, so its tab opens here again, before anything is awaited (lesson 6.1).
       if (phase.name === "error") {
         memory.current.since = null;
+        if (phase.step === "open") {
+          const tab = openPdfTab();
+          memory.current.tab = tab;
+          return void perform("open", tab);
+        }
         return void perform(phase.step);
       }
-      // idle, new_copy, failed, cancelled: a new intent, so a new key.
-      if (phase.name === "new_copy") refreshInvoice();
-      memory.current.key = crypto.randomUUID();
-      memory.current.since = null;
-      return void perform("request");
+      if (phase.name !== "new_copy") {
+        // idle, failed, cancelled: a new intent, so a new key.
+        memory.current.key = crypto.randomUUID();
+        memory.current.since = null;
+        return void perform("request");
+      }
+      // `new_copy`: the invoice is read again first, and the request waits for that read. Nothing
+      // is sent when the read fails or the page moved on meanwhile: the button stays as it is.
+      const mine = memory.current;
+      const ticket = mine.ticket;
+      mine.busy = true;
+      setPhase({ name: "busy", step: "request" });
+      void (async () => {
+        let fresh = false;
+        try {
+          fresh = await refreshInvoice(mine);
+        } finally {
+          mine.busy = false;
+        }
+        // Only the same page, with nothing rested meanwhile, may show or send what this read was for.
+        if (memory.current !== mine || mine.ticket !== ticket) return;
+        if (!fresh) return rest({ name: "new_copy" });
+        mine.key = crypto.randomUUID();
+        mine.since = null;
+        await perform("request");
+      })();
     },
     /** «إيقاف الانتظار»: the user stops waiting; the server's work is not cancelled. */
     stop: () => rest({ name: "waiting", why: "stopped" }),

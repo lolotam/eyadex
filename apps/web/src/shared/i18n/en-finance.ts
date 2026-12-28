@@ -142,7 +142,6 @@ export const enFinance = {
       pdfFailed: "The PDF could not be prepared",
       pdfCancelled: "PDF preparation was cancelled",
       pdfUnavailable: "PDF currently unavailable",
-      pdfBusyNote: "Busy on the server. Retrying automatically…",
       edit: "Edit",
       void: "Void",
       voidTitle: "Void invoice {number}",

@@ -144,7 +144,6 @@ export const arFinance: Strings<typeof enFinance> = {
       pdfFailed: "تعذّر التجهيز",
       pdfCancelled: "اتلغى التجهيز",
       pdfUnavailable: "ملف PDF مش متاح حاليًا",
-      pdfBusyNote: "السيرفر مشغول. هنحاول تلقائيًا…",
       edit: "تعديل",
       void: "إلغاء الفاتورة",
       voidTitle: "إلغاء الفاتورة {number}",

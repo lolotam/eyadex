@@ -23,14 +23,15 @@ export type PdfPhase =
   | { name: "unavailable" }
   /**
    * A refusal (`final`: the flow ends here), a fault to repeat by hand, or a call the server asked
-   * to wait for (`retrying`: the page repeats it by itself, so a press would only duplicate it).
+   * to wait for (`held`: the button stays unavailable until that wait is over; nothing is repeated
+   * by the page, the user presses again after it).
    */
   | {
       name: "error";
       code: string;
       step: "request" | "status" | "open";
       final: boolean;
-      retrying: boolean;
+      held: boolean;
     };
 
 /** Why a wait stopped. From each, the only way on is one status read, by hand. */
