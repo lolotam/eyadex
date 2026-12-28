@@ -30,11 +30,11 @@ type PdfPart = Pick<FinanceApi, "pdf" | "requestInvoicePdf" | "invoicePdfStatus"
 type Entry = { a: FinanceAccess; invoiceId: string; time: number };
 
 /**
- * The three invoice PDF routes of the mock (ADR-0044). Off unless the test mode is given: then a status
- * or a request answers the `pdf_unavailable` marker and the download is the synchronous render it always
- * was. On, each route is the server's decision in the server's order — the guard, the inputs, the
- * limiter, the invoice under the strongest view scope; then, after its wait, the access and the invoice
- * once more before anything is answered or written.
+ * The three invoice PDF routes of the mock (ADR-0044). Off unless the test mode is given, as the API is
+ * by default: then every route answers the `pdf_unavailable` marker and nothing else. On, each route is
+ * the server's decision in the server's order — the guard, the inputs, the limiter, the invoice under
+ * the strongest view scope; then, after its wait, the access and the invoice once more before anything
+ * is answered or written.
  */
 export function createMockInvoicePdf(options?: MockInvoicePdfOptions | undefined): PdfPart {
   const pipeline = options === undefined ? undefined : createPdfPipeline(options);
@@ -95,25 +95,19 @@ export function createMockInvoicePdf(options?: MockInvoicePdfOptions | undefined
   }
 
   /**
-   * Off: the server's synchronous open. The file is rendered at once; the access and the invoice are
-   * read once more before its one audit row.
+   * Off: the server's answer while the pipeline is closed (ADR-0044 §2). The guard, the id and the
+   * ordinary visibility ran first, and the access and the invoice are read once more after the wait;
+   * then the marker alone. Nothing is rendered and no row is written.
    */
-  async function openLegacy(
+  async function refuseOff(
     persona: Persona,
     rawId: string,
     signal: AbortSignal | undefined,
-  ): Promise<Blob> {
+  ): Promise<never> {
     const entry = enter(persona, rawId, signal, "download");
-    const first = firstInvoice(entry);
-    const file = renderInvoicePdf(strip(getState(), first));
-    // Copied before the wait: the mock changes its rows in place, so the row itself would read as new.
-    const read = { version: first.version, status: first.status };
-    const { db, a, invoice, time } = await afterWait(entry, signal);
-    // The file is the invoice as it was read: an edit or a void since then is a conflict, never the old file.
-    if (invoice.version !== read.version || invoice.status !== read.status)
-      throw new ApiError("version_conflict");
-    auditOpen(db, a, invoice, time);
-    return file;
+    firstInvoice(entry);
+    await afterWait(entry, signal);
+    throw pdfUnavailableError();
   }
 
   /** On: the two-pass download (ADR-0044 §6). */
@@ -130,8 +124,11 @@ export function createMockInvoicePdf(options?: MockInvoicePdfOptions | undefined
     try {
       const { db, a, invoice, time } = await afterWait(entry, signal);
       p.confirm(db, invoice, candidate, time);
+      // The bytes are made before the row, as the API reads its object before its commit: a render that
+      // fails writes nothing.
+      const file = renderInvoicePdf(strip(db, invoice));
       auditOpen(db, a, invoice, time);
-      return renderInvoicePdf(strip(db, invoice));
+      return file;
     } finally {
       p.releaseRead();
     }
@@ -156,7 +153,7 @@ export function createMockInvoicePdf(options?: MockInvoicePdfOptions | undefined
     },
     pdf: (persona, rawId, signal) =>
       pipeline === undefined
-        ? openLegacy(persona, rawId, signal)
+        ? refuseOff(persona, rawId, signal)
         : openReady(pipeline, persona, rawId, signal),
   };
 }
