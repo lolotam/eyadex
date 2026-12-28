@@ -4,6 +4,7 @@
 - Date: 2026-10-10
 - Amended: 2026-10-20 (finance F2, slice 2): items 0, 7a, 9a, 9b, 9c and 12 (finance spec §4.4, ADR-0034);
   2026-10-21 (finance F2, slice 4): item 5a and the issue and edit membership locks (spec §8d R3-4).
+- Amended: 2026-12-20 (invoice PDF admission, P3b). Item 11a follows ADR-0038.
 
 ## Context
 
@@ -53,6 +54,13 @@ no other path locks that row)
 10. a `clinic_services` row
 11. the `clinics` row: every clinic-table INSERT takes `KEY SHARE` on it through `clinic_id`, so the
     writers that lock it `FOR UPDATE` (clinic settings, platform clinic changes) take nothing after it
+
+    - **11a** — `pdf_admission:<clinic>` (advisory), then `invoice_pdf_jobs` rows, then the
+      `invoice_pdf_capacity` row when the trigger changes the count. Admission takes the patient
+      and invoice locks (7, 7a) and reads the branch and clinic under `FOR SHARE` (9, 11) first.
+      The advisory lock serialises slot selection across invoices in one clinic. The shared counter
+      comes last so its holder never waits for an earlier source lock.
+
 12. `finance_check:<clinic>` (advisory, finance F2 0066): taken by the commit-time money checks at
     COMMIT, after everything else; the holder only reads, so it never waits on a later lock.
 

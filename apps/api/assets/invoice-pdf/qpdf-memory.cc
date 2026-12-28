@@ -42,7 +42,9 @@ int main(int argc, char** argv) {
       writer.setObjectStreamMode(qpdf_o_generate);
       writer.write();
       auto buffer = writer.getBufferSharedPointer();
-      if (buffer->getSize() > 5 * 1024 * 1024) return 2;
+      // Exit 21 is the oversize sentinel the parent maps to a terminal size failure;
+      // every other refusal stays 2 so a retry cannot be mistaken for a size limit.
+      if (buffer->getSize() > 5 * 1024 * 1024) return 21;
       if (pdf.anyWarnings()) return 2;
       std::cout.write(reinterpret_cast<char const*>(buffer->getBuffer()), buffer->getSize());
     }

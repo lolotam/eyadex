@@ -1,6 +1,9 @@
 import postgres from "postgres";
 
+import { TenantContextViolationError } from "./context-violation.ts";
 import { asDatabaseError } from "./database-error.ts";
+import { durationMs } from "./session-check.ts";
+import { assertUuid } from "./uuid.ts";
 
 /** الدور الوحيد اللي `createDispatcherOutbox` بيقبله (PRD §4.5): الـ outbox وبس، مفيش جدول عيادة. */
 export type DispatcherRole = "eyadex_dispatcher";
@@ -72,6 +75,16 @@ export interface DispatcherOutbox {
    * @returns عدد الصفوف اللي اتمسحت
    */
   purgeExpired(target: RetentionTarget, limit: number): Promise<number>;
+  /**
+   * بيمسح دليل فواتير الـ PDF (ADR-0042) لعيادة واحدة بس، في transaction واحدة ومن غير عدّاد بيرجع.
+   * `eyadex_dispatcher` ماعندوش `DELETE` على الجداول، فالطريق الوحيد للحذف هو النداء الضيق ده. قبل
+   * الـ COMMIT الجلسة بتتقري وبتتقارن باللي اتفتحت بيه، وبعدين العيادة بتتمسح وبيتأكّد إنها فاضية،
+   * فالـ connection مايرجعش للـ pool وعليه عيادة.
+   *
+   * @param clinicId الـ id بتاع العيادة بصيغة UUID بالظبط؛ أي قيمة تانية بتترفض من غير أي query
+   * @returns ولا حاجة: الـ `undefined` معناه إن الـ COMMIT اتأكّد، حتى لو مفيش صف اتحذف
+   */
+  purgeInvoicePdfEvidence(clinicId: string): Promise<void>;
   /** للـ readiness: نفس فحص الدور جوه transaction قصير. */
   ping(): Promise<void>;
   /** قفل محدود للـ pool. */
@@ -101,6 +114,15 @@ type Row = {
   payload: string;
   attempts: number;
   created_at: string;
+};
+
+/** اللي الـ purge بيقراه قبل ما يمسح العيادة، بنفس أسماء `closeSession` في `session-check.ts`. */
+type PurgeFacts = {
+  clinic: string | null;
+  db_role: string;
+  login_role: string;
+  statement_timeout: string | null;
+  idle_timeout: string | null;
 };
 
 /**
@@ -213,6 +235,48 @@ export function createDispatcherOutbox(options: DispatcherOptions): DispatcherOu
           await open(tx);
           const [row] = await purge(tx, limit);
           return row?.deleted ?? 0;
+        });
+      } catch (error) {
+        throw asDatabaseError(error);
+      }
+    },
+    purgeInvoicePdfEvidence: async (clinicId) => {
+      // async مقصود: id غلط لازم يبقى rejected promise، ومايتبعتش أي query.
+      const scoped = assertUuid(clinicId, "clinicId");
+      try {
+        await client.begin(async (tx) => {
+          await open(tx);
+          const [set] = await tx<{ clinic: string | null }[]>`
+            SELECT set_config('app.clinic_id', ${scoped}, true) AS clinic`;
+          if (set?.clinic !== scoped) throw new TenantContextViolationError("clinic");
+          await tx`SELECT public.purge_invoice_pdf_evidence()`;
+          // المسح بيمشي فورًا، فالجلسة لازم تتقري قبله: بعده مفيش عيادة تقري عشان تتقارن.
+          const [facts] = await tx<PurgeFacts[]>`
+            SELECT current_setting('app.clinic_id', true) AS clinic,
+                   current_user AS db_role,
+                   session_user AS login_role,
+                   current_setting('statement_timeout') AS statement_timeout,
+                   current_setting('idle_in_transaction_session_timeout') AS idle_timeout`;
+          if (facts === undefined || facts.clinic !== scoped) {
+            throw new TenantContextViolationError("clinic");
+          }
+          if (facts.db_role !== ROLE || facts.login_role !== ROLE) {
+            throw new TenantContextViolationError("role");
+          }
+          if (durationMs(facts.statement_timeout) !== timeoutMs) {
+            throw new TenantContextViolationError("statement-timeout");
+          }
+          if (durationMs(facts.idle_timeout) !== timeoutMs) {
+            throw new TenantContextViolationError("idle-timeout");
+          }
+          // القيمة الـ transaction-local بتموت مع الـ transaction، فاللي بيعيش بعده هو مستوى الـ
+          // session؛ المسح هنا والقراءة بعده إثبات إن الـ connection راجع من غير عيادة.
+          const [cleared] = await tx<{ clinic: string | null }[]>`
+            SELECT set_config('app.clinic_id', '', false) AS clinic`;
+          if (cleared?.clinic !== "") throw new TenantContextViolationError("clinic");
+          const [empty] = await tx<{ clinic: string | null }[]>`
+            SELECT current_setting('app.clinic_id', true) AS clinic`;
+          if (empty?.clinic !== "") throw new TenantContextViolationError("clinic");
         });
       } catch (error) {
         throw asDatabaseError(error);

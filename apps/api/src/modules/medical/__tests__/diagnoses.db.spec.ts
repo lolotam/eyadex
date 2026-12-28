@@ -1,7 +1,9 @@
+import { fieldCipherFromEnv } from "@eyadex/secrets";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   closeHarness,
+  MEDICAL_KEYS,
   openHarness,
   type Harness,
 } from "../../identity/auth/__tests__/auth-http-harness.ts";
@@ -37,8 +39,21 @@ const detailOf = (res: { json: () => unknown }) => (res.json() as { visit: Detai
 const save = (cookie: string, id: string, items: unknown[]) =>
   send(h, cookie, "PUT", `/v1/visits/${id}/diagnoses`, { items });
 const rowsOf = (id: string) =>
-  h.owner`SELECT position, kind, archived_at, row_to_json(d)::text AS raw FROM visit_diagnoses d
+  h.owner`SELECT id, position, kind, code_enc, text_enc, archived_at,
+            row_to_json(d)::text AS raw
+          FROM visit_diagnoses d
           WHERE d.visit_id = ${id} ORDER BY created_at, position`;
+
+// Authenticated envelope grammar (packages/secrets/src/field-cipher.ts): f1.<version>.<iv>.<body>.<tag>.
+const ENVELOPE_SHAPE = /^f1\.[1-9][0-9]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+$/;
+const cipher = fieldCipherFromEnv(MEDICAL_KEYS);
+
+function rawWithoutEncryptedColumns(raw: string): string {
+  const row = JSON.parse(raw) as Record<string, unknown>;
+  delete row["code_enc"];
+  delete row["text_enc"];
+  return JSON.stringify(row);
+}
 
 async function walkIn(): Promise<string> {
   const patient = await patientIn(h, C, C.branchD);
@@ -65,10 +80,30 @@ describe("PUT /v1/visits/:id/diagnoses (draft only)", () => {
     ]);
     const rows = await rowsOf(id);
     expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(row["raw"]).not.toContain("F41");
-      expect(row["raw"]).not.toContain("anxiety");
-      expect(row["raw"]).not.toContain("أرق");
+    const expected = [
+      { code: GAD.code, text: GAD.text },
+      { code: null, text: FREE.text },
+    ];
+    for (const [index, row] of rows.entries()) {
+      const rowId = row["id"] as string;
+      const ref = (column: string) => ({ table: "visit_diagnoses", column, rowId });
+      const codeEnc = row["code_enc"] as string | null;
+      const textEnc = row["text_enc"] as string;
+      const item = expected[index]!;
+      if (item.code === null) {
+        expect(codeEnc).toBeNull();
+      } else {
+        expect(codeEnc).toMatch(ENVELOPE_SHAPE);
+        expect(cipher.open(C.clinicId, ref("code_enc"), codeEnc!)).toBe(item.code);
+      }
+      expect(textEnc).toMatch(ENVELOPE_SHAPE);
+      expect(cipher.open(C.clinicId, ref("text_enc"), textEnc)).toBe(item.text);
+      // Base64url ciphertext can contain short markers like "F41" by chance; check plaintext absence
+      // on every non-encrypted column after proving the encrypted columns open to the expected values.
+      const rest = rawWithoutEncryptedColumns(row["raw"] as string);
+      expect(rest).not.toContain("F41");
+      expect(rest).not.toContain("anxiety");
+      expect(rest).not.toContain("أرق");
     }
     const audit = await medicalAudit(h, C.clinicId, since);
     expect(audit.map((r) => [r["action"], r["category"], r["entity_type"], r["details"]])).toEqual([

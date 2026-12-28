@@ -1,7 +1,8 @@
 import type { IdGenerator } from "@eyadex/ids";
 import type {
-  InvoicePdfRenderer,
+  InvoicePdfDownloadRuntime,
   InvoicePdfModelRenderer,
+  InvoicePdfRenderer,
   ReceiptPdfRenderer,
   ReportExportRuntime,
 } from "./modules/billing/index.ts";
@@ -12,7 +13,12 @@ export interface AppDependencies extends WhatsappDependencies {
   readonly financeExports?: ReportExportRuntime | undefined;
   /** UUID v7 for rows the use cases create; the system clock and Web Crypto unless a test injects its own. */
   readonly ids?: IdGenerator;
-  /** Releases what main.ts opened. Runs on app.close() and on SIGTERM/SIGINT. */
+  /**
+   * Releases what main.ts opened. Runs on app.close() and on SIGTERM/SIGINT, in the `onApplicationShutdown`
+   * phase: after the invoice PDF downloads have drained, before the pool closes (ADR-0044 §6). Production
+   * sets one release today, the invoice PDF composition's `release` (`app-invoice-pdfs.ts`); a further
+   * release is composed into the same function, never put in place of it.
+   */
   readonly onShutdown?: () => Promise<void>;
   /**
    * What a signal-triggered shutdown whose release failed or timed out does once it is logged. Nest swallows
@@ -53,4 +59,24 @@ export interface AppDependencies extends WhatsappDependencies {
   readonly invoicePdfModel?: InvoicePdfModelRenderer;
   /** Test-only receipt renderer; the default remains unavailable. */
   readonly receiptPdf?: ReceiptPdfRenderer;
+  /**
+   * Enables the status route of this app instance with this trusted renderer revision; absent, the route
+   * is off and answers 503 with the `pdf_unavailable` marker. A test may set it alone to exercise one
+   * route. Production sets the three invoice PDF facets together or none of them, from one composition
+   * (`composeInvoicePdfs` in `app-invoice-pdfs.ts`) that carries the same revision to all of them
+   * (ADR-0044 §2).
+   */
+  readonly invoicePdfStatus?: { readonly rendererRevision: string } | undefined;
+  /**
+   * Enables the request route with this trusted renderer revision; absent, it is off like the status
+   * route. Alone in a test only; production sets it with the other two, see `invoicePdfStatus`.
+   */
+  readonly invoicePdfRequest?: { readonly rendererRevision: string } | undefined;
+  /**
+   * Enables the private download (`GET /v1/invoices/:id/pdf`) with this trusted renderer revision and
+   * encrypted-object store. Absent, the route keeps the legacy render. Alone in a test only: production
+   * sets it with the other two (see `invoicePdfStatus`), and the object store it carries is the one client
+   * of the process, closed exactly once by the composition's `release` through `onShutdown`.
+   */
+  readonly invoicePdfDownload?: InvoicePdfDownloadRuntime | undefined;
 }

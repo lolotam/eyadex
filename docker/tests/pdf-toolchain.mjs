@@ -105,6 +105,31 @@ assert(pdf.length <= 5 * 1024 * 1024);
 const document = JSON.parse(child(paths.qpdf, ["to-json"], pdf));
 assert.equal(orderedPages(document).length, 1);
 assertEmbeddedPdfFonts(document);
+
+// The oversize sentinel and the invalid-contract refusal must survive the child's
+// own catch, and neither may write anything.
+function refused(config, expected) {
+  const result = spawnSync(
+    process.execPath,
+    ["/app/assets/invoice-pdf/render.mjs", JSON.stringify(config)],
+    {
+      input: Buffer.from(JSON.stringify(model)),
+      env: {},
+      cwd: "/",
+      timeout: 15000,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  assert.equal(result.status, expected, "child refused with the wrong exit code");
+  assert.equal(result.stdout.length, 0, "a refused child must not write document bytes");
+  assert.equal(result.stderr.length, 0, "a refused child must not write diagnostics");
+}
+// A real Typst PDF is far above 1024 bytes, so the byte-length bound names it.
+refused({ ...paths, outputBytes: 1024 }, 21);
+// A step that exits 21 is the memory bridge's own oversize refusal.
+refused({ ...paths, typst: "/check/pdf-oversize-bridge.sh" }, 21);
+refused({ ...paths, executionMs: 0 }, 4);
 console.log(
-  "Packaged tools, font hashes, zero core limits, non-root render and embedded fonts passed.",
+  "Packaged tools, font hashes, zero core limits, non-root render, embedded fonts and refusals passed.",
 );

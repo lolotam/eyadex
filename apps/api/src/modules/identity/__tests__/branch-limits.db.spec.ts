@@ -37,8 +37,11 @@ afterAll(async () => {
 
 describe("SUB-03: the branch limit", () => {
   it("blocks at the limit with the numbers; a deactivated branch frees a slot", async () => {
-    const { admin } = await clinicWithTwoBranches();
+    const { admin, doctor } = await clinicWithTwoBranches();
     const active = await activeBranchIds(h, admin.clinicId);
+    // Picked by role, not by id order, like OD-7 below: the doctor's branch is a v4 and the created one
+    // a v7, so the order is random, and the doctor relies on that branch alone (ADR-0012 answers 409).
+    const created = active.find((id) => id !== doctor.branchId)!;
     await setMaxBranches(h, admin.clinicId, active.length);
     const blocked = await createBranch(h, admin.cookie);
     expect(blocked.statusCode).toBe(409);
@@ -46,17 +49,17 @@ describe("SUB-03: the branch limit", () => {
       code: "limit_reached",
       details: { resource: "branches", used: active.length, max: active.length },
     });
-    expect((await branchAction(h, admin.cookie, active[0]!, "deactivate")).statusCode).toBe(200);
+    expect((await branchAction(h, admin.cookie, created, "deactivate")).statusCode).toBe(200);
     expect((await createBranch(h, admin.cookie)).statusCode).toBe(201);
     // At the limit again: bringing the old branch back counts like a new one.
-    const back = await branchAction(h, admin.cookie, active[0]!, "reactivate");
+    const back = await branchAction(h, admin.cookie, created, "reactivate");
     expect(back.statusCode).toBe(409);
     expect(back.json()).toMatchObject({ code: "limit_reached", details: { resource: "branches" } });
     await setMaxBranches(h, admin.clinicId, active.length + 1);
-    const ok = await branchAction(h, admin.cookie, active[0]!, "reactivate");
+    const ok = await branchAction(h, admin.cookie, created, "reactivate");
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toMatchObject({ isActive: true });
-    const audit = (await branchAudit(h, admin.clinicId, active[0]!)).filter(
+    const audit = (await branchAudit(h, admin.clinicId, created)).filter(
       (r) => r["action"] !== "branch.created",
     );
     expect(audit.map((r) => r["action"])).toEqual(["branch.deactivated", "branch.reactivated"]);

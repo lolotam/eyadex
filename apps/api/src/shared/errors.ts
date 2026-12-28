@@ -89,6 +89,8 @@ const STATUS: Partial<Record<ApiErrorCode, number>> = {
   cash_drawer_out_of_range: 409,
   report_range_too_long: 400,
   export_busy: 429,
+  pdf_pending: 409,
+  pdf_request_required: 409,
   pdf_busy: 503,
   pdf_render_failed: 503,
   patient_inactive: 400,
@@ -129,6 +131,8 @@ const RULE_ONLY: ReadonlySet<ApiErrorCode> = new Set<ApiErrorCode>([
   "cash_drawer_out_of_range",
   "report_range_too_long",
   "export_busy",
+  "pdf_pending",
+  "pdf_request_required",
   "pdf_busy",
   "pdf_render_failed",
   "visit_empty",
@@ -138,9 +142,16 @@ const RULE_ONLY: ReadonlySet<ApiErrorCode> = new Set<ApiErrorCode>([
   "attachment_patient_mismatch",
 ]);
 
+// The two invoice PDF refusals name no job, key or metadata: whatever a caller supplies is dropped at
+// construction, so it can never reach a response, a log or an audit snapshot.
+const DETAIL_FREE: ReadonlySet<ApiErrorCode> = new Set<ApiErrorCode>([
+  "pdf_pending",
+  "pdf_request_required",
+]);
+
 /**
  * An error that reaches the client as the bilingual envelope. `details` must never carry a secret, a civil
- * ID or another clinic's data — it is returned as-is.
+ * ID or another clinic's data — it is returned as-is, except for the codes in `DETAIL_FREE`.
  */
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
@@ -150,7 +161,7 @@ export class ApiError extends Error {
     super(API_ERROR_MESSAGES[code].message_en);
     this.name = "ApiError";
     this.code = code;
-    this.details = details;
+    this.details = DETAIL_FREE.has(code) ? undefined : details;
   }
 
   get status(): number {

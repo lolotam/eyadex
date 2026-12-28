@@ -13,8 +13,13 @@ const state = vi.hoisted(() => ({
   voided: [] as number[],
   pdfFails: false,
 }));
+// The stand-in link keeps the class the page gives it: the tap-target test reads it off the element.
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children }: { children: React.ReactNode }) => <a href="#invoices">{children}</a>,
+  Link: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <a href="#invoices" className={className}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock("@/shared/api/api-provider", () => ({
   useApi: () => ({
@@ -114,6 +119,24 @@ describe("the invoice page's actions", () => {
   });
 });
 
+// Card 1(b): the header actions were 32px tall on phones. Each keeps a 44px floor below the sm
+// breakpoint only, so a bare min-h-11 (which would also raise the desktop buttons) fails here.
+describe("the header's tap targets on phones", () => {
+  it("keeps the back link, send, edit and void at least 44px tall below the sm breakpoint", () => {
+    show(OWN);
+    const targets = [
+      screen.getByRole("link", { name: "الفواتير" }),
+      screen.getByRole("button", { name: "إرسال" }),
+      screen.getByRole("button", { name: "تعديل" }),
+      screen.getByRole("button", { name: "إلغاء الفاتورة" }),
+    ];
+    for (const target of targets) {
+      expect(target.classList.contains("max-sm:min-h-11")).toBe(true);
+      expect(target.classList.contains("min-h-11")).toBe(false);
+    }
+  });
+});
+
 // PR #78 review: a background refetch while the edit dialog is open must not hand the form a newer
 // version than the lines it shows; the form keeps the invoice as it was when «تعديل» was pressed.
 describe("the edit dialog", () => {
@@ -150,7 +173,9 @@ describe("the PDF button", () => {
     try {
       const view = show(OWN);
       fireEvent.click(screen.getByRole("button", { name: "PDF / طباعة" }));
-      expect(await screen.findByRole("alert")).toBeTruthy();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("تعذّر فتح ملف PDF — حدث خطأ ما");
+      expect(alert.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
       const nextId = "00000000-0000-7000-8000-000000000002";
       state.invoice = { ...invoiceAt(OWN), id: nextId };
       view.rerender(page(nextId));

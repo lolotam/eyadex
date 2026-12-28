@@ -46,3 +46,6 @@ bun.lockb
 
 # drizzle-kit pull output (pnpm --filter @eyadex/db db:pull): a scratch rendering, never committed
 packages/db/.drizzle-pull
+
+# Python bytecode cache, e.g. of db/tests/pdf-ledger-*.py
+__pycache__/

@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "description": "Eyadex worker \u2014 the NestJS container that runs the outbox dispatcher (invitation email)",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -17,6 +20,7 @@
     "@eyadex/contracts": "workspace:*",
     "@eyadex/db": "workspace:*",
     "@eyadex/ids": "workspace:*",
+    "@eyadex/invoice-pdf": "workspace:*",
     "@eyadex/observability": "workspace:*",
     "@eyadex/secrets": "workspace:*",
     "@nestjs/common": "12.0.3",
